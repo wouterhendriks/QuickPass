@@ -72,10 +72,9 @@ class PasswordsApp {
             let scope = visible.isEmpty ? rows.prefix(100) : visible.prefix(100)
             let matches = scope.compactMap { row -> Login? in
                 guard let index = rows.firstIndex(of: row) else { return nil }
-                var login = self.login(of: row, at: index)
+                let login = self.login(of: row, at: index)
                 guard !login.title.isEmpty, login.title.localizedCaseInsensitiveContains(term)
                         || login.username.localizedCaseInsensitiveContains(term) else { return nil }
-                login.copy = copyNumber(at: index, in: rows)
                 return login
             }
             if !matches.isEmpty { return matches }
@@ -157,12 +156,14 @@ class PasswordsApp {
         let window = try select(login)
         var out: [Field: String] = [:]
         if let site = field("WebsiteField", in: window), !site.isEmpty { out[.website] = site }
-        let code = login.hasCode ? field("VerificationCodeField", in: window)?.filter(\.isNumber) ?? "" : ""
+        let code = login.mayHaveCode ? field("VerificationCodeField", in: window)?.filter(\.isNumber) ?? "" : ""
         if !code.isEmpty { out[.code] = code }
         // Revealing clears the selection afterwards, so it comes after the pane's other fields.
-        out[.password] = try copyPassword ? password(in: window, for: login, website: out[.website]) : revealPassword(in: window)
+        out[.password] = try copyPassword ? password(in: window, for: login, website: out[.website], requireUnique: login.applePreview)
+            : revealPassword(in: window)
         // Switching to the Codes list moves away from the login, so it comes last.
         if login.hasCode, code.isEmpty { out[.code] = try codeFromList(for: login) }
+        if login.applePreview, !login.hasCode, code.isEmpty { out[.code] = try? codeFromList(for: login) }
         return out
     }
 
@@ -661,7 +662,9 @@ class PasswordsApp {
         usleep(150_000)
         for _ in 0..<40 {
             if let window = windows().first(where: {
-                field("TitleField", in: $0) == login.title && field("UserNameField", in: $0).map(others.contains) != true
+                guard field("TitleField", in: $0) == login.title else { return false }
+                let username = field("UserNameField", in: $0)
+                return login.applePreview ? (username ?? "") == login.username : username.map(others.contains) != true
             }) { return window }
             usleep(25_000)
         }
@@ -689,6 +692,12 @@ class PasswordsApp {
     /// by a few, so this reads outward from the saved position. Reading the whole list takes seconds.
     private func find(_ login: Login) -> (row: AXUIElement, index: Int)? {
         let rows = rows()
+        if login.applePreview {
+            // A result from a filtered view has no trustworthy duplicate ordinal in the All list.
+            let logins = rows.enumerated().map { self.login(of: $1, at: $0) }
+            guard let index = login.uniqueAppleRow(in: logins) else { return nil }
+            return (rows[index], index)
+        }
         let index = rows.indices
             .sorted { abs($0 - login.index) < abs($1 - login.index) }
             .first { isRow($0, of: rows, login) }

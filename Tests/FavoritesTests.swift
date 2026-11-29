@@ -15,6 +15,11 @@ struct FavoritesTests {
         var duplicate = moved
         duplicate.copy = 1
         assert(Login.favorites(in: [moved, other, duplicate], pinned: [pinned]).isEmpty)
+        assert(pinned.uniqueAppleRow(in: [other, moved]) == 1)
+        assert(pinned.uniqueAppleRow(in: [moved, other, duplicate]) == nil,
+               "A filtered result cannot distinguish identical rows after clearing the filter")
+        let unreadable = Login(title: "", username: "", index: 0, hasCode: false)
+        assert(pinned.uniqueAppleRow(in: [unreadable, moved]) == nil, "An unreadable row might hide a duplicate")
 
         let encoded = try JSONEncoder().encode(Set([pinned, other]))
         let decoded = try JSONDecoder().decode(Set<Login>.self, from: encoded)

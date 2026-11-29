@@ -7,6 +7,8 @@ struct OnePasswordID: Codable, Hashable {
     let item: String
 
     var itemSuffix: Substring { item.suffix(8) }
+
+    func sameVaultItem(as other: OnePasswordID?) -> Bool { vault == other?.vault && item == other?.item }
 }
 
 /// One saved login. Holds no secrets.
@@ -25,10 +27,12 @@ struct Login: Codable, Hashable {
     var onePasswordLocation: String?
     var onePasswordWebsiteHost: String?
     var onePasswordDesktopAccount: String?
+    var applePreview = false
     /// Local to the saved pin.
     var favoriteName: String?
 
     var source: Source { onePassword == nil ? .apple : .onePassword }
+    var mayHaveCode: Bool { hasCode || applePreview }
 
     var onePasswordLabel: String? {
         guard onePassword != nil else { return nil }
@@ -49,6 +53,19 @@ struct Login: Codable, Hashable {
     }
 
     func sameName(as other: Login) -> Bool { source == other.source && title == other.title && username == other.username }
+
+    func uniqueAppleRow(in logins: [Login]) -> Int? {
+        var match: Int?
+        for (index, login) in logins.enumerated() {
+            // An incomplete row can conceal a second copy of the same login.
+            guard !login.title.isEmpty else { return nil }
+            if sameName(as: login) {
+                guard match == nil else { return nil }
+                match = index
+            }
+        }
+        return match
+    }
 
     static func favorites(in logins: [Login], pinned: Set<Login>) -> [Login] {
         // Passwords has no stable ID for rows with identical titles and usernames.
@@ -77,6 +94,7 @@ extension Login {
                   onePasswordLocation: try c.decodeIfPresent(String.self, forKey: .onePasswordLocation),
                   onePasswordWebsiteHost: try c.decodeIfPresent(String.self, forKey: .onePasswordWebsiteHost),
                   onePasswordDesktopAccount: try c.decodeIfPresent(String.self, forKey: .onePasswordDesktopAccount),
+                  applePreview: try c.decodeIfPresent(Bool.self, forKey: .applePreview) ?? false,
                   favoriteName: try c.decodeIfPresent(String.self, forKey: .favoriteName))
     }
 }

@@ -228,10 +228,14 @@ final class SearchModel: ObservableObject {
         var fields: [Field] = []
         if !login.username.isEmpty { fields.append(.username) }
         fields.append(.password)
-        if login.hasCode { fields.append(.code) }
+        if hasCode(for: login) { fields.append(.code) }
         let h = held[login]
         if !(h?.fetched.contains(.website) ?? false) || h?.values[.website] != nil { fields.append(.website) }
         return fields
+    }
+
+    private func hasCode(for login: Login) -> Bool {
+        login.hasCode || held[login]?.values[.code] != nil
     }
 
     func value(_ field: Field, for login: Login) -> String? {
@@ -340,7 +344,7 @@ final class SearchModel: ObservableObject {
         guard let login = selectedLogin, login.source == .apple else { return }
         detail = true
         startCodeTimer()
-        let missing = ([Field.website] + (login.hasCode ? [.code] : [])).filter { field in
+        let missing = ([Field.website] + (login.mayHaveCode ? [.code] : [])).filter { field in
             field == .code ? !codeIsFresh(for: login) : !(held[login]?.fetched.contains(field) ?? false)
         }
         if missing.isEmpty { done(); return }
@@ -359,7 +363,7 @@ final class SearchModel: ObservableObject {
             return
         }
         if login.source == .onePassword, field != .username { done(false); return }
-        if field == .code, !login.hasCode { NSSound.beep(); return }
+        if field == .code, !login.mayHaveCode { NSSound.beep(); done(false); return }
         if let value = freshValue(field, for: login) {
             finishCopy(value, field, login)
             done(true)
@@ -468,7 +472,7 @@ final class SearchModel: ObservableObject {
 
     /// Rows in the detail view: the fields, then the actions.
     func items(for login: Login) -> [DetailItem] {
-        fields(for: login).map(DetailItem.field) + [.fill] + (login.hasCode ? [.fillCode] : []) + [.openInPasswords]
+        fields(for: login).map(DetailItem.field) + [.fill] + (hasCode(for: login) ? [.fillCode] : []) + [.openInPasswords]
             + (canDelete(login) ? [.delete] : [])
     }
 
@@ -623,7 +627,7 @@ final class SearchModel: ObservableObject {
 
     /// The current 2FA code for filling into another app, fetched from Passwords when needed.
     func code(completion: @escaping (String?) -> Void) {
-        guard let login = selectedLogin, login.hasCode else { return }
+        guard let login = selectedLogin, login.mayHaveCode else { completion(nil); return }
         let deliver = {
             guard let code = self.freshValue(.code, for: login) else {
                 self.fail("Er is geen verificatiecode opgehaald. Probeer het opnieuw.")
@@ -780,7 +784,7 @@ final class SearchModel: ObservableObject {
                 var candidate = login
                 candidate.onePasswordDesktopAccount = account
                 return candidate
-            }.filter { !self.favorites.contains($0) }
+            }.filter { self.matchingOnePasswordPins($0, in: self.favorites, account: account).isEmpty }
             if matches.isEmpty {
                 self.fail("Geen passende 1Password-login gevonden voor deze favoriet.")
             } else {
@@ -792,7 +796,7 @@ final class SearchModel: ObservableObject {
     func replaceAppleFavorite(_ login: Login, with replacement: Login, done: @escaping () -> Void = {}) {
         guard let account = onePasswordAccount, replacement.onePasswordDesktopAccount == account,
               let id = replacement.onePassword, login.source == .apple, favorites.contains(login),
-              !favorites.contains(replacement) else { done(); return }
+              matchingOnePasswordPins(replacement, in: favorites, account: account).isEmpty else { done(); return }
         performOnePassword({ generation in
             let credentials = try self.onePasswordDesktop.credentials(account: account, id: id)
             guard login.username.isEmpty || credentials.username.caseInsensitiveCompare(login.username) == .orderedSame else {
@@ -818,10 +822,11 @@ final class SearchModel: ObservableObject {
     }
 
     private func loadOnePasswordLogins(account: String?, done: @escaping () -> Void) {
+        var catalog: [Login]?
         performOnePassword({ _ in
-            if let account { return try self.onePasswordDesktop.loadLogins(account: account) }
-            return try self.onePassword.loadLogins()
+            try self.readOnePasswordCatalog(account: account)
         }, finish: { list in
+            catalog = list
             if let account {
                 self.onePasswordAccount = account
                 if self.persists { UserDefaults.standard.set(account, forKey: Self.onePasswordAccountKey) }
@@ -829,7 +834,8 @@ final class SearchModel: ObservableObject {
             let pinned = self.favorites.filter { $0.source == .onePassword }
             let loaded = list.map { login in
                 var latest = login
-                let previous = pinned.first(where: { $0 == login }) ?? self.legacyOnePasswordPin(matching: login, in: pinned, account: account)
+                let matching = self.matchingOnePasswordPins(login, in: pinned, account: account)
+                let previous = pinned.first(where: { $0 == login }) ?? (matching.count == 1 ? matching.first : nil)
                 latest.onePasswordDesktopAccount = account
                 if let previous {
                     latest.onePassword = previous.onePassword
@@ -843,24 +849,32 @@ final class SearchModel: ObservableObject {
             self.status = list.isEmpty ? "Er zijn geen inloggegevens gevonden in 1Password." : nil
         }, done: { succeeded in
             if succeeded {
-                self.synchronizeOnePasswordFavorites(announce: false, done: done)
+                self.synchronizeOnePasswordFavorites(catalog: catalog, announce: false, done: done)
             } else {
                 done()
             }
         })
     }
 
-    private func legacyOnePasswordPin(matching login: Login, in pinned: Set<Login>, account: String?) -> Login? {
-        guard let account, let id = login.onePassword else { return nil }
-        // Match the vault and item UUID from the authorized catalog before reusing a CLI pin.
-        let matches = pinned.filter { pin in
-            (pin.onePasswordDesktopAccount == nil || pin.onePasswordDesktopAccount == account)
-                && pin.onePassword?.vault == id.vault && pin.onePassword?.item == id.item
-        }
-        return matches.count == 1 ? matches.first : nil
+    private func readOnePasswordCatalog(account: String?) throws -> [Login] {
+        if let account { return try onePasswordDesktop.loadLogins(account: account) }
+        return try onePassword.loadLogins()
     }
 
-    func synchronizeOnePasswordFavorites(announce: Bool = true, done: @escaping () -> Void = {}) {
+    private func matchingOnePasswordPins(_ login: Login, in pinned: Set<Login>, account: String?) -> Set<Login> {
+        pinned.filter { pin in
+            if pin == login { return true }
+            // A legacy CLI pin has a different account ID, even after linking to the same desktop vault and item.
+            guard let account, pin.onePasswordDesktopAccount == nil || pin.onePasswordDesktopAccount == account else { return false }
+            return login.onePassword?.sameVaultItem(as: pin.onePassword) == true
+        }
+    }
+
+    func synchronizeOnePasswordFavorites(done: @escaping () -> Void = {}) {
+        synchronizeOnePasswordFavorites(catalog: nil, announce: true, done: done)
+    }
+
+    private func synchronizeOnePasswordFavorites(catalog: [Login]?, announce: Bool, done: @escaping () -> Void) {
         guard !busy else { done(); return }
         let account = onePasswordAccount
         let pinned = logins.filter {
@@ -873,22 +887,25 @@ final class SearchModel: ObservableObject {
             return
         }
         performOnePassword({ generation in
+            let listed = try catalog ?? self.readOnePasswordCatalog(account: account)
             var passwords: [Login: String] = [:]
-            for login in pinned {
+            // The authorized catalog can omit a deleted or archived item. Its local copy is still useful.
+            for login in pinned where listed.contains(where: { candidate in
+                candidate == login || (account != nil && candidate.onePassword?.sameVaultItem(as: login.onePassword) == true)
+            }) {
                 try self.checkSyncGeneration(generation)
                 let saved = try self.readOnePasswordFavorite(login, account: account)
                 passwords[saved.login] = saved.password
             }
             try self.checkSyncGeneration(generation)
-            if account == nil {
-                try self.favoriteStore.replace(with: passwords, for: .onePassword)
-            } else {
-                try self.favoriteStore.update(passwords)
-            }
+            if !passwords.isEmpty { try self.favoriteStore.update(passwords) }
             return Array(passwords.keys)
         }, finish: { updated in
             self.updateOnePasswordFavorites(updated)
-            if announce { self.status = "1Password-favorieten gesynchroniseerd." }
+            if announce {
+                self.status = updated.count == pinned.count ? "1Password-favorieten gesynchroniseerd."
+                    : "\(updated.count) van \(pinned.count) 1Password-favorieten bijgewerkt. De overige items ontbreken in de lijst."
+            }
         }, done: { _ in done() })
     }
 
@@ -984,7 +1001,11 @@ final class SearchModel: ObservableObject {
                           self.query.trimmingCharacters(in: .whitespacesAndNewlines) == term else { return }
                     // A filtered or scrolled Apple list may omit unrelated cached logins.
                     var existing = Set(self.logins)
-                    let new = matches.filter { existing.insert($0).inserted }
+                    let new = matches.compactMap { match -> Login? in
+                        var login = match
+                        login.applePreview = true
+                        return existing.insert(login).inserted ? login : nil
+                    }
                     guard !new.isEmpty else { return }
                     self.update(self.logins.filter { $0.source == .apple } + new, for: .apple)
                 }
@@ -1013,7 +1034,7 @@ final class SearchModel: ObservableObject {
         guard allowUnlock ? requirePasswordsAccess() : hasPasswordsAccess else { completion(false); return }
         var fields = Set(requested)
         if held[login]?.fetched.contains(.website) != true { fields.insert(.website) }
-        if login.hasCode, !codeIsFresh(for: login) { fields.insert(.code) }
+        if login.mayHaveCode, !codeIsFresh(for: login) { fields.insert(.code) }
         if held[login]?.fetched.contains(.password) != true { fields.insert(.password) }
         guard !fields.isSubset(of: fetching[login] ?? []) else { return }
         fetching[login, default: []].formUnion(fields)
@@ -1103,7 +1124,7 @@ final class SearchModel: ObservableObject {
         codeTimer?.invalidate()
         codeTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
             guard let self, self.detail, let login = self.selectedLogin else { timer.invalidate(); return }
-            guard login.hasCode, !self.codeIsFresh(for: login),
+            guard self.hasCode(for: login), !self.codeIsFresh(for: login),
                   Date().timeIntervalSince(self.lastCodeAttempt) > 5 else { return }
             self.lastCodeAttempt = Date()
             self.load([.code], for: login, allowUnlock: false) { _ in }

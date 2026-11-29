@@ -14,6 +14,7 @@ private final class TestPasswords: PasswordsApp {
     private var listed = [TestPasswords.other, TestPasswords.favorite]
     private var visible: [Login] = []
     private var failedFavorite: Login?
+    private var detailsFixture: [Login: [Field: String]] = [:]
     private var accessAllowed = true
     private var quitCount = 0
 
@@ -29,14 +30,18 @@ private final class TestPasswords: PasswordsApp {
     func setAccess(_ allowed: Bool) { lock.withLock { accessAllowed = allowed } }
     func setLogins(_ logins: [Login]) { lock.withLock { listed = logins } }
     func setVisibleLogins(_ logins: [Login]) { lock.withLock { visible = logins } }
+    func setDetails(_ details: [Field: String], for login: Login) { lock.withLock { detailsFixture[login] = details } }
     func failReadingFavorite(_ login: Login) { lock.withLock { failedFavorite = login } }
     override func visibleLogins(matching term: String) -> [Login] {
         lock.withLock { visible.filter { $0.title.contains(term) || $0.username.contains(term) } }
     }
     override func quitIfIdle() { lock.withLock { quitCount += 1 } }
     override func details(for login: Login, copyPassword: Bool) throws -> [Field: String] {
-        lock.withLock { readCount += 1 }
-        throw PasswordsError.locked
+        try lock.withLock {
+            readCount += 1
+            guard let details = detailsFixture[login] else { throw PasswordsError.locked }
+            return details
+        }
     }
     override func unlock() -> Bool { false }
 
@@ -234,6 +239,7 @@ struct FavoriteSyncTests {
         try await testAppleSearchRefresh(pasteboard: pasteboard)
         try await testAppleFavoriteStorage(pasteboard: pasteboard)
         try await testDesktopSync(pasteboard: pasteboard)
+        try await testMissingDesktopFavorite(pasteboard: pasteboard)
         try await testOnePassword(pasteboard: pasteboard)
         print("Favorite sync, clipboard and erasure checks passed.")
     }
@@ -324,6 +330,14 @@ struct FavoriteSyncTests {
         try require(model.results == [newLogin], "Searching missed a new login in the open Apple Passwords list")
         try require(model.logins.contains(TestPasswords.other) && passwords.requests.isEmpty,
                     "Reading a filtered Apple list removed cached items or read favorite passwords")
+        passwords.setDetails([.code: "654321"], for: newLogin)
+        await withCheckedContinuation { continuation in model.openDetail { continuation.resume() } }
+        try require(model.fields(for: newLogin).contains(.code) && model.value(.code, for: newLogin) == "654321",
+                    "The quick Apple search hid the verification code on a new login")
+        let copied = await withCheckedContinuation { continuation in
+            model.copy(.code) { continuation.resume(returning: $0) }
+        }
+        try require(copied && pasteboard.string(forType: .string) == "654321", "The verification code shortcut could not copy the code")
         await withCheckedContinuation { continuation in model.toggleFavorite(TestPasswords.other) { continuation.resume() } }
         let offscreen = Login(title: "Offscreen mailbox", username: "offscreen@example.test", index: 3, hasCode: false)
         passwords.setLogins([TestPasswords.other, newLogin, offscreen])
@@ -400,6 +414,19 @@ struct FavoriteSyncTests {
                         "A missing local field contacted 1Password or overwrote the clipboard")
         }
 
+        let duplicateRepair = Login(title: "Fixture login", username: "desktop@example.test", index: 0, hasCode: false)
+        await withCheckedContinuation { continuation in model.toggleFavorite(duplicateRepair) { continuation.resume() } }
+        var showedDuplicate = false
+        model.onePasswordReplacements(for: duplicateRepair) { _ in showedDuplicate = true }
+        while model.busy { try await Task.sleep(for: .milliseconds(10)) }
+        guard var duplicate = try desktop.loadLogins(account: "Fixture account").first(where: { $0.title == duplicateRepair.title }) else {
+            throw TestFailure(message: "Could not set up the duplicate repair")
+        }
+        duplicate.onePasswordDesktopAccount = "Fixture account"
+        await withCheckedContinuation { continuation in model.replaceAppleFavorite(duplicateRepair, with: duplicate) { continuation.resume() } }
+        try require(!showedDuplicate && model.favorites == [pinned, duplicateRepair] && reads == 4,
+                    "Repair offered or accepted a second copy of a migrated 1Password favorite")
+
         let orphan = Login(title: "Fixture Gmail", username: "restore@example.test", index: 0, hasCode: false)
         let missingApple = TestPasswords()
         let repairStore = FavoritePasswordStore(inMemory: true)
@@ -448,6 +475,44 @@ struct FavoriteSyncTests {
         }
         try require(recovered && repairReads == 2 && pasteboard.string(forType: .string) == "fixture-recovered",
                     "A repaired favorite did not copy locally")
+    }
+
+    @MainActor private static func testMissingDesktopFavorite(pasteboard: NSPasteboard) async throws {
+        let store = FavoritePasswordStore(inMemory: true)
+        var removed = false
+        var password = "fixture-before-removal"
+        var requests: [String] = []
+        let desktop = OnePasswordDesktop(exchange: { request in
+            if request.operation == "list" {
+                return try JSONSerialization.data(withJSONObject: (removed ? ["present"] : ["present", "removed"]).map {
+                    ["id": $0, "title": $0, "vault": ["id": "vault", "name": "Fixture"], "category": "LOGIN"]
+                })
+            }
+            guard let item = request.item else { throw TestFailure(message: "Missing fixture item") }
+            requests.append(item)
+            if item == "removed", removed { throw OnePasswordError.desktopAccess }
+            return Data("{\"username\":\"fixture@example.test\",\"password\":\"\(item == "present" ? password : "fixture-removed")\"}".utf8)
+        })
+        let model = SearchModel(preferences: .shared, passwords: TestPasswords(), onePasswordDesktop: desktop,
+                                persists: false, favoriteStore: store, pasteboard: pasteboard)
+        await withCheckedContinuation { continuation in model.connectOnePassword(account: "Fixture account") { continuation.resume() } }
+        guard let present = model.logins.first(where: { $0.title == "present" }),
+              let missing = model.logins.first(where: { $0.title == "removed" }) else {
+            throw TestFailure(message: "Fixture list was incomplete")
+        }
+        for login in [present, missing] {
+            await withCheckedContinuation { continuation in model.saveOnePasswordFavorite(login) { continuation.resume() } }
+        }
+        removed = true
+        password = "fixture-after-removal"
+        await withCheckedContinuation { continuation in model.loadOnePasswordLogins { continuation.resume() } }
+        try require(try requests == ["present", "removed", "present"] && store.read()[present] == password
+                    && store.read()[missing] == "fixture-removed" && model.favorites == [present, missing],
+                    "A missing 1Password item blocked the update of an existing favorite")
+        password = "fixture-after-manual-sync"
+        await withCheckedContinuation { continuation in model.synchronizeOnePasswordFavorites { continuation.resume() } }
+        try require(try requests == ["present", "removed", "present", "present"] && store.read()[present] == password,
+                    "Manual 1Password synchronization tried to read the missing item")
     }
 
     @MainActor private static func testOnePassword(pasteboard: NSPasteboard) async throws {

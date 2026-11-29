@@ -52,11 +52,6 @@ final class FavoritePasswordStore {
         }
     }
 
-    func replace(with passwords: [Login: String], for source: Login.Source) throws {
-        let otherPasswords = try read().filter { $0.key.source != source }
-        try replace(with: otherPasswords.merging(passwords) { _, new in new })
-    }
-
     func update(_ passwords: [Login: String]) throws {
         try replace(with: read().merging(passwords) { _, new in new })
     }

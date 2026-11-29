@@ -442,7 +442,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             copy(.password)
         case (kVK_Return, [.command]) where model.canOpenSelectedDetails:
             fill()
-        case (kVK_Return, [.command, .option]) where model.selectedLogin?.hasCode == true:
+        case (kVK_Return, [.command, .option]) where model.selectedLogin?.mayHaveCode == true:
             fillCode()
         case (kVK_ANSI_O, [.command]) where model.canOpenSelectedDetails:
             openWebsite()
