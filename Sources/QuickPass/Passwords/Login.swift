@@ -1,45 +1,83 @@
 import Foundation
 
-/// One saved login, as listed in Apple Passwords. Holds no secrets.
+struct OnePasswordID: Codable, Hashable {
+    /// CLI pins keep their original account key when linked to the desktop integration.
+    let account: String
+    let vault: String
+    let item: String
+
+    var itemSuffix: Substring { item.suffix(8) }
+}
+
+/// One saved login. Holds no secrets.
 struct Login: Codable, Hashable {
+    enum Source { case apple, onePassword }
+
     let title: String
-    let username: String
+    var username: String
     /// Row position in Passwords' "All" list when it was read. A lookup hint, not part of identity.
     var index: Int
     var hasCode: Bool
     /// Passwords can hold several logins with the same title and username. They sit together in
     /// the list, and this counts which one it is from the top of that run, 0 for the first.
     var copy = 0
+    var onePassword: OnePasswordID?
+    var onePasswordLocation: String?
+    var onePasswordWebsiteHost: String?
+    var onePasswordDesktopAccount: String?
+    /// Local to the saved pin.
+    var favoriteName: String?
 
-    /// Identity is title, username and copy, so a reload that moves the list keeps the same logins equal.
-    static func == (a: Login, b: Login) -> Bool { a.title == b.title && a.username == b.username && a.copy == b.copy }
+    var source: Source { onePassword == nil ? .apple : .onePassword }
+
+    var onePasswordLabel: String? {
+        guard onePassword != nil else { return nil }
+        return ["1Password", onePasswordWebsiteHost, onePasswordLocation].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    static func == (a: Login, b: Login) -> Bool {
+        if a.onePassword != nil || b.onePassword != nil { return a.onePassword == b.onePassword }
+        return a.sameName(as: b) && a.copy == b.copy
+    }
+
     func hash(into hasher: inout Hasher) {
+        hasher.combine(source)
+        if let onePassword { hasher.combine(onePassword); return }
         hasher.combine(title)
         hasher.combine(username)
         hasher.combine(copy)
     }
 
-    func sameName(as other: Login) -> Bool { title == other.title && username == other.username }
+    func sameName(as other: Login) -> Bool { source == other.source && title == other.title && username == other.username }
 
     static func favorites(in logins: [Login], pinned: Set<Login>) -> [Login] {
         // Passwords has no stable ID for rows with identical titles and usernames.
         logins.filter { login in
-            pinned.contains(login) && login.copy == 0
-                && !logins.contains { $0.copy != login.copy && $0.sameName(as: login) }
+            guard pinned.contains(login) else { return false }
+            if login.source == .onePassword { return true }
+            return login.copy == 0 && !logins.contains { $0.copy != login.copy && $0.sameName(as: login) }
         }
     }
 
     /// Stable key for storing per-login data such as usage counts.
-    var key: String { copy == 0 ? "\(title)\n\(username)" : "\(title)\n\(username)\n\(copy)" }
+    var key: String {
+        if let onePassword { return "1Password/\(onePassword.account)/\(onePassword.vault)/\(onePassword.item)" }
+        return copy == 0 ? "\(title)\n\(username)" : "\(title)\n\(username)\n\(copy)"
+    }
 }
 
 extension Login {
-    /// Lists saved before copies were counted have no "copy".
+    /// Existing Apple favorites and Keychain snapshots have no 1Password fields.
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(title: try c.decode(String.self, forKey: .title), username: try c.decode(String.self, forKey: .username),
                   index: try c.decode(Int.self, forKey: .index), hasCode: try c.decode(Bool.self, forKey: .hasCode),
-                  copy: try c.decodeIfPresent(Int.self, forKey: .copy) ?? 0)
+                  copy: try c.decodeIfPresent(Int.self, forKey: .copy) ?? 0,
+                  onePassword: try c.decodeIfPresent(OnePasswordID.self, forKey: .onePassword),
+                  onePasswordLocation: try c.decodeIfPresent(String.self, forKey: .onePasswordLocation),
+                  onePasswordWebsiteHost: try c.decodeIfPresent(String.self, forKey: .onePasswordWebsiteHost),
+                  onePasswordDesktopAccount: try c.decodeIfPresent(String.self, forKey: .onePasswordDesktopAccount),
+                  favoriteName: try c.decodeIfPresent(String.self, forKey: .favoriteName))
     }
 }
 

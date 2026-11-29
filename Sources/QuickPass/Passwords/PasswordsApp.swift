@@ -7,12 +7,13 @@ import os
 private let log = Logger(subsystem: "nl.webwerf.snelwachtwoord", category: "Passwords")
 
 enum PasswordsError: LocalizedError {
-    case locked, unlockFailed, notFound, copyFailed, saveFailed, deleteFailed, notSureWhichLogin, ambiguousFavorite
+    case locked, unlockFailed, listUnavailable, notFound, copyFailed, saveFailed, deleteFailed, notSureWhichLogin, ambiguousFavorite
 
     var errorDescription: String? {
         switch self {
         case .locked: "Wachtwoorden is vergrendeld."
         case .unlockFailed: "Wachtwoorden is niet ontgrendeld."
+        case .listUnavailable: "De Apple-lijst kon niet volledig worden gelezen. Open Wachtwoorden, kies All en probeer opnieuw."
         case .notFound: "Deze inloggegevens zijn niet gevonden in Wachtwoorden. Probeer het zo opnieuw."
         case .copyFailed: "Kopiëren uit Wachtwoorden is mislukt. Probeer het opnieuw."
         case .saveFailed: "Wachtwoorden heeft de inloggegevens niet opgeslagen. Probeer het opnieuw."
@@ -32,9 +33,6 @@ enum PasswordsError: LocalizedError {
 /// Every call blocks while it waits on Passwords, so use one serial background queue.
 class PasswordsApp {
     static let bundleID = "com.apple.Passwords"
-
-    /// Which sidebar tile the list shows, as far as we know. nil when the user may have changed it.
-    private var shownTile: String?
 
     /// Where QuickPass's search bar is on screen, measured from the top-left, while it's open.
     /// Passwords' window is tucked behind it while QuickPass works in Passwords. Called on the main thread.
@@ -64,15 +62,33 @@ class PasswordsApp {
 
     // MARK: - Reading
 
+    /// Reads hydrated title and username rows from an open All view without changing its search or selection.
+    func visibleLogins(matching term: String) -> [Login] {
+        for window in windows() {
+            guard let list = allList(in: window),
+                  let rows = value(list, kAXRowsAttribute) as? [AXUIElement], !rows.isEmpty else { continue }
+            let visible = value(list, kAXVisibleRowsAttribute) as? [AXUIElement] ?? []
+            // shortcut: Only inspect rendered rows, use the explicit full refresh for offscreen or unloaded logins.
+            let scope = visible.isEmpty ? rows.prefix(100) : visible.prefix(100)
+            let matches = scope.compactMap { row -> Login? in
+                guard let index = rows.firstIndex(of: row) else { return nil }
+                var login = self.login(of: row, at: index)
+                guard !login.title.isEmpty, login.title.localizedCaseInsensitiveContains(term)
+                        || login.username.localizedCaseInsensitiveContains(term) else { return nil }
+                login.copy = copyNumber(at: index, in: rows)
+                return login
+            }
+            if !matches.isEmpty { return matches }
+        }
+        return []
+    }
+
     /// Every login in the "All" list, marked with whether it has a 2FA code. nil while locked.
     /// Filling blank rows brings Passwords forward for a moment, so without fillBlanks a list with
     /// blank rows comes back nil.
     func loadLogins(fillBlanks: Bool = true) -> [Login]? {
         prepare()
-        guard list() != nil else { return nil }
-        clearSearch()
-        shownTile = nil
-        show("AllTile")
+        guard list() != nil, clearSearch(), show("AllTile") else { return nil }
         guard let initial = list().flatMap({ value($0, kAXRowsAttribute) as? [AXUIElement] }) else { return nil }
         var visibleRows = initial
         // A zero-row result can be real, but the list also passes through zero while drawing.
@@ -82,7 +98,7 @@ class PasswordsApp {
             visibleRows = current
         }
         if visibleRows.isEmpty {
-            guard let sidebar = outlines().first, let all = element(in: sidebar, identifier: "AllTile"),
+            guard let all = tileButton("AllTile"),
                   value(all, kAXSelectedAttribute) as? Bool == true else { return nil }
             return []
         }
@@ -90,9 +106,11 @@ class PasswordsApp {
         if logins.contains(where: { $0.title.isEmpty }) {
             guard fillBlanks else { return nil }
             fillBlankRows()
-            logins = rows().enumerated().map { login(of: $1, at: $0) }
+            visibleRows = rows()
+            logins = visibleRows.enumerated().map { login(of: $1, at: $0) }
         }
-        numberCopies(&logins, in: rows())
+        guard !logins.contains(where: { $0.title.isEmpty }) else { return nil }
+        numberCopies(&logins, in: visibleRows)
         guard !logins.isEmpty, let withCodes = loginsWithCodes() else { return nil }
         for i in logins.indices where withCodes.contains(where: { $0.sameName(as: logins[i]) }) { logins[i].hasCode = true }
         return logins
@@ -103,10 +121,7 @@ class PasswordsApp {
     /// in between. nil while locked, or when a row is blank and `fillBlanks` is off.
     func logins(from start: Int, max: Int, fillBlanks: Bool) -> (logins: [Login], total: Int)? {
         prepare()
-        guard list() != nil else { return nil }
-        clearSearch()
-        if start == 0 { shownTile = nil }
-        show("AllTile")
+        guard list() != nil, clearSearch(), show("AllTile") else { return nil }
         var rows = rows()
         func piece() -> [Login] {
             var logins = rows.indices.dropFirst(start).prefix(max).map { login(of: rows[$0], at: $0) }
@@ -128,9 +143,9 @@ class PasswordsApp {
     /// The logins listed under Codes. nil if Passwords locked while reading, since the reads
     /// then come back empty.
     func loginsWithCodes() -> Set<Login>? {
-        show("CodesTile")
+        guard show("CodesTile") else { return nil }
         let withCodes = Set(rows().compactMap(codeEntry).map { Login(title: $0.title, username: $0.username, index: 0, hasCode: true) })
-        show("AllTile")
+        guard show("AllTile") else { return nil }
         return list() != nil ? withCodes : nil
     }
 
@@ -153,33 +168,88 @@ class PasswordsApp {
 
     func favoritePassword(for login: Login) throws -> String? {
         let window = try select(login, requireUnique: true)
-        // Sync never falls back to copying secrets through the user's clipboard.
-        return revealPassword(in: window)
+        return try password(in: window, for: login, website: field("WebsiteField", in: window), requireUnique: true)
+    }
+
+    var canRefreshFavoritesSilently: Bool {
+        guard let app else { return false }
+        return app.isHidden && !app.isActive && hasAccess
+    }
+
+    /// The background path uses the already unlocked All view and never opens a window or uses Copy Password.
+    func favoritePasswordSilently(for login: Login) -> String? {
+        guard login.copy == 0, let app, hasAccess else { return nil }
+        let hidden = { app.isHidden && !app.isActive && !app.isTerminated }
+        guard hidden() else { return nil }
+        for window in windows() {
+            guard let list = allList(in: window),
+                  let search = searchField(in: window), let query = value(search, kAXValueAttribute) as? String,
+                  query.isEmpty || login.title.localizedCaseInsensitiveContains(query) || login.username.localizedCaseInsensitiveContains(query),
+                  let rows = value(list, kAXRowsAttribute) as? [AXUIElement],
+                  let previous = value(list, kAXSelectedRowsAttribute) as? [AXUIElement] else { continue }
+
+            // In a filtered view, matching the filter by name ensures identical rows cannot be excluded by it.
+            var match: AXUIElement?
+            for row in rows {
+                guard hidden() else { return nil }
+                let current = self.login(of: row, at: 0)
+                guard !current.title.isEmpty else { return nil }
+                if current.sameName(as: login) {
+                    guard match == nil else { return nil }
+                    match = row
+                }
+            }
+            guard let match, hidden(),
+                  AXUIElementSetAttributeValue(list, kAXSelectedRowsAttribute as CFString, [match] as CFArray) == .success else { continue }
+            defer { if hidden() { AXUIElementSetAttributeValue(list, kAXSelectedRowsAttribute as CFString, previous as CFArray) } }
+            for _ in 0..<16 {
+                guard hidden() else { return nil }
+                if (value(list, kAXSelectedRowsAttribute) as? [AXUIElement]) == [match],
+                   field("TitleField", in: window) == login.title,
+                   (field("UserNameField", in: window) ?? "") == login.username {
+                    return revealPassword(in: window, selectedList: list, whileAllowed: hidden)
+                }
+                usleep(25_000)
+            }
+        }
+        return nil
     }
 
     /// Read with Passwords' own Reveal Password, which works while Passwords stays hidden and keeps
     /// the password off the clipboard. A Passwords without it falls back to Copy Password, which
     /// puts the password on the clipboard and only works while Passwords is the active app.
-    private func password(in window: AXUIElement, for login: Login, website: String?) throws -> String? {
-        if let password = revealPassword(in: window) { return password }
-        let saved = snapshotPasteboard()
-        defer { restorePasteboard(saved) }
-        let password = try whileActive { try copy(.password) }
-        // Copy Password is found by its shortcut. If a Passwords version assigns the shortcuts
-        // differently, this stops the username or website from going out as the password.
-        if let password, !password.isEmpty, [login.username, website].contains(password) { throw PasswordsError.copyFailed }
-        return password
+    private func password(in window: AXUIElement, for login: Login, website: String?, requireUnique: Bool = false) throws -> String? {
+        if let password = revealPassword(in: window), !password.isEmpty { return password }
+        // A failed Reveal can clear the selection. Confirm the same login again before copying.
+        let selected = try select(login, requireUnique: requireUnique)
+        return try whileActive {
+            if requireUnique {
+                guard let list = list(), let selection = value(list, kAXSelectedRowsAttribute) as? [AXUIElement],
+                      selection.count == 1, let row = selection.first, self.login(of: row, at: 0).sameName(as: login),
+                      field("TitleField", in: selected) == login.title else { throw PasswordsError.notFound }
+            }
+            let saved = snapshotPasteboard()
+            let changeCount = NSPasteboard.general.changeCount
+            defer { if NSPasteboard.general.changeCount != changeCount { restorePasteboard(saved) } }
+            let password = try copy(.password)
+            // Copy Password is found by its shortcut. Reject the username or website if the shortcut changed.
+            if let password, !password.isEmpty, [login.username, website].contains(password) { throw PasswordsError.copyFailed }
+            return password
+        }
     }
 
     /// Shows the password in the detail pane and reads it. It stays shown until the selection
     /// changes, and running Reveal again doesn't hide it, so the selection is cleared afterwards.
-    private func revealPassword(in window: AXUIElement) -> String? {
-        guard let field = formElement("PasswordField", in: window),
+    private func revealPassword(in window: AXUIElement, selectedList: AXUIElement? = nil,
+                                whileAllowed: () -> Bool = { true }) -> String? {
+        guard whileAllowed(), let field = formElement("PasswordField", in: window),
               let masked = value(field, kAXValueAttribute) as? String,
-              let reveal = actionNames(field).first(where: { $0.hasPrefix("Name:\(Self.revealPasswordLabel)") }) else { return nil }
+              let reveal = actionNames(field).first(where: { $0.hasPrefix("Name:\(Self.revealPasswordLabel)") }),
+              whileAllowed() else { return nil }
         AXUIElementPerformAction(field, reveal as CFString)
-        defer { if let list = list() { AXUIElementSetAttributeValue(list, kAXSelectedRowsAttribute as CFString, [] as CFArray) } }
+        defer { if let list = selectedList ?? list() { AXUIElementSetAttributeValue(list, kAXSelectedRowsAttribute as CFString, [] as CFArray) } }
         for _ in 0..<40 {
+            guard whileAllowed() else { return nil }
             if let shown = formElement("PasswordField", in: window).flatMap({ value($0, kAXValueAttribute) as? String }),
                shown != masked { return shown }
             usleep(25_000)
@@ -384,7 +454,6 @@ class PasswordsApp {
     func quitIfIdle() {
         guard let app, !app.isActive, app.isHidden || windows().isEmpty else { return }
         DispatchQueue.main.sync { _ = app.terminate() }
-        shownTile = nil
     }
 
     var isRunning: Bool { app != nil }
@@ -447,13 +516,11 @@ class PasswordsApp {
             NSWorkspace.shared.openApplication(at: url, configuration: config)
             for _ in 0..<50 where app == nil { usleep(100_000) }
             usleep(500_000)
-            shownTile = nil
         }
         if windows().isEmpty {
             pressMenuItem(char: "N", modifiers: 1) // File > New Window (⇧⌘N)
             for _ in 0..<20 where windows().isEmpty { usleep(100_000) }
             if let app, !app.isActive { DispatchQueue.main.sync { _ = app.hide() } }
-            shownTile = nil
         }
     }
 
@@ -481,6 +548,19 @@ class PasswordsApp {
 
     private func list() -> AXUIElement? { outlines().last }
 
+    private func allList(in window: AXUIElement) -> AXUIElement? {
+        var outlines: [AXUIElement] = []
+        findOutlines(in: window, depth: 0, into: &outlines)
+        guard let list = outlines.last else { return nil }
+        if let all = outlines.first.flatMap({ element(in: $0, identifier: "AllTile") }) {
+            return value(all, kAXSelectedAttribute) as? Bool == true ? list : nil
+        }
+        let allTitle = Self.appleString("All (source navigation title)", fallback: "All")
+        let searchingAll = String(format: Self.appleString("Searching “%@”", fallback: "Searching “%@”"), allTitle)
+        let title = value(window, kAXTitleAttribute) as? String
+        return outlines.count == 1 && (title == allTitle || title == searchingAll) ? list : nil
+    }
+
     private func rows() -> [AXUIElement] {
         list().flatMap { value($0, kAXRowsAttribute) as? [AXUIElement] } ?? []
     }
@@ -488,22 +568,24 @@ class PasswordsApp {
     /// Passwords' own search box filters the list QuickPass reads, and setting its text through
     /// Accessibility doesn't refresh the list. A new window starts unfiltered, so open one and close
     /// the filtered ones. Opening first matters: closing the last window locks Passwords.
-    private func clearSearch() {
-        let filtered = windows().filter { window in
+    private func clearSearch() -> Bool {
+        func hasSearch(_ window: AXUIElement) -> Bool {
             guard let search = searchField(in: window) else { return false }
             return !(value(search, kAXValueAttribute) as? String ?? "").isEmpty
         }
-        guard !filtered.isEmpty else { return }
+        let filtered = windows().filter(hasSearch)
+        guard !filtered.isEmpty else { return true }
         let count = windows().count
         pressMenuItem(char: "N", modifiers: 1) // File > New Window (⇧⌘N)
         for _ in 0..<20 where windows().count <= count { usleep(100_000) }
+        guard windows().count > count else { return false }
         for window in filtered {
             if let close = value(window, kAXCloseButtonAttribute), CFGetTypeID(close) == AXUIElementGetTypeID() {
                 AXUIElementPerformAction(close as! AXUIElement, kAXPressAction as CFString)
             }
         }
         usleep(300_000)
-        shownTile = nil
+        return !windows().contains(where: hasSearch)
     }
 
     private func searchField(in element: AXUIElement, depth: Int = 0) -> AXUIElement? {
@@ -534,18 +616,24 @@ class PasswordsApp {
         texts(in: row, depth: 0).first?.isEmpty ?? true
     }
 
-    /// Switches the list with a sidebar tile ("AllTile", "CodesTile"). Works while hidden.
-    private func show(_ tile: String) {
-        guard shownTile != tile, let sidebar = outlines().first, let button = element(in: sidebar, identifier: tile) else { return }
-        if value(button, kAXSelectedAttribute) as? Bool != true {
-            func titles() -> [String] { windows().compactMap { value($0, kAXTitleAttribute) as? String } }
-            let before = titles()
-            AXUIElementPerformAction(button, kAXPressAction as CFString)
-            // The window title names the list and its count ("Codes – 47 Items") and changes along
-            // with the rows, about 150 ms after the press.
-            for _ in 0..<40 where titles() == before { usleep(10_000) }
+    private func tileButton(_ tile: String) -> AXUIElement? {
+        outlines().first.flatMap { element(in: $0, identifier: tile) }
+    }
+
+    /// An AX press can succeed while the previous list is still visible.
+    @discardableResult
+    private func show(_ tile: String) -> Bool {
+        guard let button = tileButton(tile) else { return false }
+        if value(button, kAXSelectedAttribute) as? Bool == true { return true }
+        func titles() -> [String] { windows().compactMap { value($0, kAXTitleAttribute) as? String } }
+        let before = titles()
+        guard AXUIElementPerformAction(button, kAXPressAction as CFString) == .success else { return false }
+        for _ in 0..<40 {
+            if titles() != before, let selected = tileButton(tile),
+               value(selected, kAXSelectedAttribute) as? Bool == true { return true }
+            usleep(10_000)
         }
-        shownTile = tile
+        return false
     }
 
     // MARK: - Finding a login
@@ -554,12 +642,9 @@ class PasswordsApp {
     private func select(_ login: Login, requireUnique: Bool = false) throws -> AXUIElement {
         prepare()
         guard list() != nil else { throw PasswordsError.locked }
-        clearSearch()
-        show("AllTile")
+        guard clearSearch(), show("AllTile") else { throw PasswordsError.listUnavailable }
         var found = find(login)
         if found == nil {
-            shownTile = nil
-            show("AllTile")
             fillBlankRows()
             found = find(login)
         }
@@ -653,7 +738,7 @@ class PasswordsApp {
 
     /// Fallback when the detail pane doesn't show a code: the Codes list does.
     private func codeFromList(for login: Login) throws -> String? {
-        show("CodesTile")
+        guard show("CodesTile") else { throw PasswordsError.listUnavailable }
         defer { show("AllTile") }
         return rows().lazy.compactMap(codeEntry).first { $0.title == login.title && $0.username == login.username }?.code
     }
@@ -677,6 +762,7 @@ class PasswordsApp {
         let root = AXUIElementCreateApplication(app.processIdentifier)
         let parked = activateParked(app) { self.value(root, kAXFrontmostAttribute) as? Bool == true && self.copyEnabled() }
         defer { restore(app, parked) }
+        guard value(root, kAXFrontmostAttribute) as? Bool == true else { throw PasswordsError.copyFailed }
         return try body()
     }
 
@@ -732,7 +818,7 @@ class PasswordsApp {
         guard value(item, kAXEnabledAttribute) as? Bool == true else { return nil }
         let pasteboard = NSPasteboard.general
         let before = pasteboard.changeCount
-        AXUIElementPerformAction(item, kAXPressAction as CFString)
+        guard AXUIElementPerformAction(item, kAXPressAction as CFString) == .success else { throw PasswordsError.copyFailed }
         for _ in 0..<40 {
             if pasteboard.changeCount != before { return pasteboard.string(forType: .string) }
             usleep(25_000)

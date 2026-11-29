@@ -52,6 +52,33 @@ final class FavoritePasswordStore {
         }
     }
 
+    func replace(with passwords: [Login: String], for source: Login.Source) throws {
+        let otherPasswords = try read().filter { $0.key.source != source }
+        try replace(with: otherPasswords.merging(passwords) { _, new in new })
+    }
+
+    func update(_ passwords: [Login: String]) throws {
+        try replace(with: read().merging(passwords) { _, new in new })
+    }
+
+    func readSilently() throws -> [Login: String] {
+        try withoutInteraction { try read() }
+    }
+
+    func replaceSilently(with passwords: [Login: String]) throws {
+        try withoutInteraction { try replace(with: passwords) }
+    }
+
+    private func withoutInteraction<Result>(_ operation: () throws -> Result) throws -> Result {
+        if inMemory { return try operation() }
+        // This is the file-based Keychain. Its UI policy applies to this process during this serialized operation.
+        var previouslyAllowed = DarwinBoolean(false)
+        try check(SecKeychainGetUserInteractionAllowed(&previouslyAllowed))
+        try check(SecKeychainSetUserInteractionAllowed(false))
+        defer { _ = SecKeychainSetUserInteractionAllowed(previouslyAllowed.boolValue) }
+        return try operation()
+    }
+
     private func itemQuery(for keychain: SecKeychain) -> [String: Any] {
         // Use the local file-based keychain and its creator ACL, without iCloud or a shared access group.
         [kSecClass as String: kSecClassGenericPassword,

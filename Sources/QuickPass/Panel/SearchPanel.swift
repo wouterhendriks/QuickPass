@@ -11,15 +11,21 @@ final class SearchPanel: NSPanel {
     /// Tall enough for the longest details view and its shadow.
     static let size = NSSize(width: 640 + 2 * cardSide, height: 680)
 
-    init<Content: View>(rootView: Content) {
+    init<Content: View>(rootView: Content, terminalMode: Bool = false) {
+        let style: NSWindow.StyleMask = terminalMode ? [.titled, .closable, .miniaturizable] : [.borderless, .nonactivatingPanel]
         super.init(contentRect: NSRect(origin: .zero, size: Self.size),
-                   styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        isFloatingPanel = true
-        level = .floating
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
-        backgroundColor = .clear
-        isOpaque = false
-        hasShadow = false
+                   styleMask: style, backing: .buffered, defer: false)
+        if terminalMode {
+            title = "SnelWachtwoord · 1Password"
+            isReleasedWhenClosed = false
+        } else {
+            isFloatingPanel = true
+            level = .floating
+            collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+            backgroundColor = .clear
+            isOpaque = false
+            hasShadow = false
+        }
         hidesOnDeactivate = false
         contentView = NSHostingView(rootView: rootView.frame(width: Self.size.width, height: Self.size.height, alignment: .top))
     }

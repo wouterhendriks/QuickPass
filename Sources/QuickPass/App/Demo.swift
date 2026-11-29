@@ -5,6 +5,34 @@ import Foundation
 /// the -demo launch argument. Demo mode never touches the Passwords app or QuickPass's saved files.
 enum Demo {
     static let isOn = ProcessInfo.processInfo.arguments.contains("-demo")
+
+    static func runOnePassword(_ arguments: [String]) throws -> Data {
+        guard let executable = Bundle.main.executableURL else { throw OnePasswordError.requestFailed }
+        return try OnePasswordCLI.run(executable: executable, arguments: ["--onepassword-fixture"] + arguments)
+    }
+
+    static func respondAsOnePassword(to arguments: [String]) throws -> Data {
+        guard isatty(STDIN_FILENO) == 1, ProcessInfo.processInfo.environment["OP_BIOMETRIC_UNLOCK_ENABLED"] == "true"
+        else { throw OnePasswordError.terminalRequired }
+        let response: String
+        switch Array(arguments.prefix(2)) {
+        case ["account", "list"]:
+            response = #"[{"user_uuid":"demoaccount","url":"demo.1password.com"}]"#
+        case ["item", "list"]:
+            response = """
+                [{"id":"githubdemo","title":"GitHub","vault":{"id":"demovault","name":"Demo"},"category":"LOGIN",
+                  "urls":[{"href":"https://github.example/login","primary":true}]}]
+                """
+        case ["item", "get"]:
+            response = """
+                [{"id":"username","type":"STRING","value":"alex.rivera@example.com"},
+                 {"id":"password","type":"CONCEALED","value":"fictional-demo-password"}]
+                """
+        default:
+            throw OnePasswordError.requestFailed
+        }
+        return Data(response.utf8)
+    }
 }
 
 /// Stands in for the Passwords app with a fixed set of fake logins.
@@ -41,6 +69,10 @@ final class DemoPasswords: PasswordsApp {
         entries.enumerated().map { Login(title: $1.title, username: $1.username, index: $0, hasCode: $1.hasCode) }
     }
 
+    override func visibleLogins(matching term: String) -> [Login] {
+        (loadLogins() ?? []).filter { $0.title.localizedCaseInsensitiveContains(term) || $0.username.localizedCaseInsensitiveContains(term) }
+    }
+
     override func logins(from start: Int, max: Int, fillBlanks: Bool) -> (logins: [Login], total: Int)? {
         let all = loadLogins() ?? []
         return (Array(all.dropFirst(start).prefix(max)), all.count)
@@ -49,6 +81,7 @@ final class DemoPasswords: PasswordsApp {
     override func loginsWithCodes() -> Set<Login>? { Set((loadLogins() ?? []).filter(\.hasCode)) }
     override var isRunning: Bool { true }
     override var hasAccess: Bool { true }
+    override var canRefreshFavoritesSilently: Bool { false }
 
     override func details(for login: Login, copyPassword: Bool) throws -> [Field: String] {
         guard let entry = entry(login) else { throw PasswordsError.notFound }

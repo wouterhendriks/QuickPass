@@ -20,6 +20,10 @@ targets:
       - path: Resources/Assets.xcassets
       - path: Resources/dutch_diceware.txt
         buildPhase: resources
+    postBuildScripts:
+      - name: Build 1Password desktop helper
+        path: scripts/build-onepassword-helper.sh
+        basedOnDependencyAnalysis: false
     info:
       path: Resources/Info.plist
       properties:

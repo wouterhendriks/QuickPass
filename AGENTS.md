@@ -1,0 +1,9 @@
+# SnelWachtwoord
+
+- Kopiëren van een favoriet gebruikt uitsluitend lokale gegevens, ook als de kopie ontbreekt of verouderd is.
+- Start 1Password alleen vanuit een actie die expliciet om koppelen, laden, synchroniseren of herstellen via 1Password vraagt. Voeg pas automatische 1Password-sync toe als de gebruikte API garandeert dat de aanvraag zonder toestemmingsvenster stopt zodra toegang ontbreekt.
+- Toon herstelacties bij de betreffende favoriet. Houd ze beschikbaar na het sluiten en opnieuw openen van de favorietenlijst, onafhankelijk van statusmeldingen.
+- Houd het verversen van de Apple-zoeklijst gescheiden van het opslaan van wachtwoorden. Lees bij gewoon zoeken alleen beschikbare metadata en laat het Apple Passwords-venster ongemoeid.
+- Lees bij het toevoegen van een Apple-favoriet direct die ene login. Bij het synchroniseren mag één leesfout de andere lokale kopieën niet blokkeren of wissen.
+- Werk Apple-kopieën alleen stil bij vanuit een al ontgrendelde, verborgen Passwords-app als de login eenduidig is. Open of ontgrendel Passwords daarbij nooit, gebruik geen klembord en vraag niets via de sleutelhanger. Bewaar de lokale kopie als stil verversen niet lukt.
+- Zet bij een nieuwe favoriet pas de ster nadat de lokale kopie is opgeslagen. Maak het bij toevoegen uit 1Password zichtbaar dat de gekozen actie 1Password opent.

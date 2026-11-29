@@ -6,6 +6,8 @@ struct SearchView: View {
     /// Runs a detail view row: Return or a double-click.
     let activate: (DetailItem) -> Void
     let synchronize: () -> Void
+    let refreshAppleSearch: () -> Void
+    let toggleFavorite: (Login) -> Void
     let copyFavorite: (Field, Login) -> Void
     @FocusState private var focused: Bool
 
@@ -22,7 +24,8 @@ struct SearchView: View {
                 if model.detail, let login = model.selectedLogin {
                     DetailView(model: model, preferences: preferences, login: login, activate: activate)
                 } else {
-                    ResultsList(model: model, preferences: preferences, copyFavorite: copyFavorite)
+                    ResultsList(model: model, preferences: preferences, toggleFavorite: toggleFavorite,
+                                copyFavorite: copyFavorite, repairFavorite: repairAppleFavorite)
                 }
             }
         }
@@ -42,19 +45,57 @@ struct SearchView: View {
             Image(systemName: "key.fill")
                 .font(.system(size: 19, weight: .medium))
                 .foregroundStyle(.secondary)
-            TextField("Zoek in Wachtwoorden", text: $model.query)
+            TextField("Zoek inloggegevens", text: $model.query)
                 .textFieldStyle(.plain)
                 .font(.system(size: 22))
                 .focused($focused)
-            if !model.detail, model.showsFavorites || model.logins.isEmpty {
-                Button("Synchroniseer favorieten", action: synchronize)
+                .help("Zoek op titel, gebruikersnaam, website of UUID.")
+            if !model.detail, model.showsFavorites {
+                Button("Synchroniseer Apple-favorieten", action: synchronize)
                     .buttonStyle(.bordered)
                     .disabled(model.busy)
+            } else if !model.detail, !model.results.contains(where: { $0.source == .apple }) {
+                Button("Ververs Apple-zoeklijst", action: refreshAppleSearch)
+                    .buttonStyle(.bordered)
+                    .disabled(model.busy)
+                    .accessibilityIdentifier("refresh-apple-search")
+            }
+            if !model.detail {
+                Menu("1Password") {
+                    Button(model.onePasswordAccount == nil ? "Koppel 1Password…" : "Wijzig 1Password-account…") {
+                        connectOnePassword()
+                    }
+                    .accessibilityIdentifier("onepassword-connect")
+                    if model.onePasswordAccount != nil || OnePasswordCLI.hasTerminal {
+                        Button("Laad inloggegevens en werk favorieten bij") { model.loadOnePasswordLogins() }
+                            .accessibilityIdentifier("onepassword-load")
+                        Button("Synchroniseer 1Password-favorieten") { model.synchronizeOnePasswordFavorites() }
+                            .accessibilityIdentifier("onepassword-sync")
+                    }
+                }
+                .fixedSize()
+                .disabled(model.busy)
+                .accessibilityIdentifier("onepassword-menu")
             }
         }
         .padding(.horizontal, 18)
         .frame(height: 58)
         .overlay(alignment: .bottom) { LoadingBar(active: model.busy) }
+    }
+
+    private func connectOnePassword() {
+        let alert = NSAlert()
+        alert.messageText = "Koppel 1Password"
+        alert.informativeText = "Schakel in 1Password bij Settings → Developer de optie Integrate with other apps in. Vul hieronder de accountnaam in die linksboven in 1Password staat."
+        alert.addButton(withTitle: "Koppel")
+        alert.addButton(withTitle: "Annuleer")
+        let input = NSTextField(string: model.onePasswordAccount ?? "")
+        input.placeholderString = "Accountnaam"
+        input.setAccessibilityLabel("Accountnaam")
+        input.frame = NSRect(x: 0, y: 0, width: 280, height: 24)
+        alert.accessoryView = input
+        alert.window.initialFirstResponder = input
+        if alert.runModal() == .alertFirstButtonReturn { model.connectOnePassword(account: input.stringValue) }
     }
 
     @ViewBuilder private var statusLine: some View {
@@ -65,6 +106,28 @@ struct SearchView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 18)
                 .padding(.bottom, 12)
+        }
+    }
+
+    private func repairAppleFavorite(_ login: Login) {
+        model.onePasswordReplacements(for: login) { choices in
+            let alert = NSAlert()
+            alert.messageText = "Herstel \(model.favoriteName(for: login) ?? login.title)"
+            alert.informativeText = "Kies de bijbehorende login uit 1Password."
+            alert.addButton(withTitle: "Herstel favoriet")
+            alert.addButton(withTitle: "Annuleer")
+            let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 430, height: 26))
+            picker.addItem(withTitle: "Kies een login")
+            for choice in choices {
+                picker.addItem(withTitle: [choice.title, choice.onePasswordLabel].compactMap { $0 }.joined(separator: " · "))
+            }
+            if choices.count == 1 { picker.selectItem(at: 1) }
+            picker.setAccessibilityLabel("1Password-login")
+            alert.accessoryView = picker
+            NSApp.activate(ignoringOtherApps: true)
+            guard alert.runModal() == .alertFirstButtonReturn,
+                  choices.indices.contains(picker.indexOfSelectedItem - 1) else { return }
+            model.replaceAppleFavorite(login, with: choices[picker.indexOfSelectedItem - 1])
         }
     }
 }
@@ -83,7 +146,9 @@ private struct CardBackground: ViewModifier {
 private struct ResultsList: View {
     @ObservedObject var model: SearchModel
     @ObservedObject var preferences: Preferences
+    let toggleFavorite: (Login) -> Void
     let copyFavorite: (Field, Login) -> Void
+    let repairFavorite: (Login) -> Void
     private let rowHeight: CGFloat = 50
     private let maxVisibleRows = 7
 
@@ -95,15 +160,12 @@ private struct ResultsList: View {
         let hasFooter = !showOnlyFavorites || results.isEmpty
         Divider().padding(.horizontal, 12)
         if showOnlyFavorites {
-            HStack {
-                Text("Favorieten").fontWeight(.semibold)
-                Spacer()
-                if !results.isEmpty { Text("Klik voor wachtwoord · Rechtsklik voor gebruikersnaam") }
-            }
-            .font(.system(size: 12))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 18)
-            .padding(.top, 10)
+            Text("Favorieten")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 18)
+                .padding(.top, 10)
         }
         ScrollViewReader { proxy in
             ScrollView {
@@ -159,16 +221,44 @@ private struct ResultsList: View {
         let pinLabel = pinned ? "Uit favorieten verwijderen" : "Aan favorieten toevoegen"
         return HStack(spacing: 0) {
             if model.showsFavorites {
-                FavoriteButton(login: login, index: index, copy: { copyFavorite($0, login) })
+                FavoriteButton(login: login, index: index, name: model.favoriteName(for: login),
+                               copy: { copyFavorite($0, login) }, rename: { editFavoriteName(login) })
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(.horizontal, 10)
                     .background(RoundedRectangle(cornerRadius: 10)
                         .fill(index == model.selection ? Color.accentColor.opacity(0.22) : .clear))
+                if model.canRepairAppleFavorite(login) {
+                    Button("Herstel via 1Password…") { repairFavorite(login) }
+                        .buttonStyle(.bordered)
+                        .fixedSize()
+                        .padding(.leading, 6)
+                        .disabled(model.busy)
+                        .accessibilityIdentifier("favorite-repair-\(index)")
+                }
+                Button { editFavoriteName(login) } label: {
+                    Image(systemName: "pencil")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 30, height: 34)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .disabled(model.busy)
+                .help("Naam wijzigen")
+                .accessibilityLabel("Naam wijzigen")
+                .accessibilityIdentifier("favorite-rename-\(index)")
             } else {
                 row.onTapGesture { model.selection = index }
             }
-            if pinned || model.canFavorite(login) {
-                Button { model.toggleFavorite(login) } label: {
+            if !pinned, login.source == .onePassword, model.canFavorite(login) {
+                Button("Bewaar via 1Password…") { toggleFavorite(login) }
+                    .buttonStyle(.bordered)
+                    .fixedSize()
+                    .padding(.horizontal, 6)
+                    .disabled(model.busy)
+                    .help("Sla dit wachtwoord lokaal op. 1Password kan om toestemming vragen.")
+                    .accessibilityIdentifier("favorite-save-onepassword-\(index)")
+            } else if pinned || model.canFavorite(login) {
+                Button { toggleFavorite(login) } label: {
                     Image(systemName: pinned ? "star.fill" : "star")
                         .foregroundStyle(pinned ? Color.accentColor : Color.secondary)
                         .frame(width: 34, height: 34)
@@ -176,10 +266,33 @@ private struct ResultsList: View {
                 }
                 .buttonStyle(.borderless)
                 .disabled(model.busy)
-                .help(pinLabel)
+                .help(pinned ? "Klik om te verwijderen. Rechtsklik om de naam te wijzigen." : pinLabel)
                 .accessibilityLabel(pinLabel)
                 .accessibilityIdentifier("favorite-toggle-\(index)")
+                .contextMenu {
+                    if pinned {
+                        Button("Naam wijzigen…") { editFavoriteName(login) }
+                    }
+                }
             }
+        }
+    }
+
+    private func editFavoriteName(_ login: Login) {
+        guard !model.busy, model.favorites.contains(login), NSApp.modalWindow == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = "Naam van favoriet"
+        alert.informativeText = "Laat het veld leeg om de oorspronkelijke titel te gebruiken."
+        alert.addButton(withTitle: "Bewaar")
+        alert.addButton(withTitle: "Annuleer")
+        let input = NSTextField(string: model.favoriteName(for: login) ?? "")
+        input.placeholderString = login.title
+        input.frame = NSRect(x: 0, y: 0, width: 280, height: 24)
+        input.setAccessibilityLabel("Eigen naam")
+        alert.accessoryView = input
+        alert.window.initialFirstResponder = input
+        if alert.runModal() == .alertFirstButtonReturn {
+            model.setFavoriteName(input.stringValue, for: login)
         }
     }
 
@@ -191,9 +304,13 @@ private struct ResultsList: View {
 }
 
 private struct FavoriteButton: NSViewRepresentable {
+    private static let copyHelp = "Klik voor wachtwoord. Rechtsklik voor gebruikersnaam."
+
     let login: Login
     let index: Int
+    let name: String?
     let copy: (Field) -> Void
+    let rename: () -> Void
 
     func makeNSView(context: Context) -> CopyButton {
         let button = CopyButton()
@@ -202,25 +319,42 @@ private struct FavoriteButton: NSViewRepresentable {
         button.cell?.lineBreakMode = .byTruncatingTail
         button.target = button
         button.action = #selector(CopyButton.copyPassword)
-        button.setAccessibilityHelp("Klik om het wachtwoord te kopiëren. Klik met de rechtermuisknop voor de gebruikersnaam.")
+        button.setAccessibilityHelp(Self.copyHelp)
         button.setAccessibilityCustomActions([
             NSAccessibilityCustomAction(name: "Gebruikersnaam kopiëren") { [weak button] in
                 guard let button else { return false }
                 button.copy?(.username)
                 return true
             },
+            NSAccessibilityCustomAction(name: "Naam wijzigen") { [weak button] in
+                guard let rename = button?.rename else { return false }
+                rename()
+                return true
+            },
         ])
         return button
     }
 
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: CopyButton, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite else { return nil }
+        return CGSize(width: width, height: proposal.height ?? nsView.intrinsicContentSize.height)
+    }
+
     func updateNSView(_ button: CopyButton, context: Context) {
-        button.title = login.username.isEmpty ? login.title : "\(login.title) · \(login.username)"
+        let showsUsername = !login.username.isEmpty
+            && login.title.caseInsensitiveCompare(login.username) != .orderedSame
+            && !login.title.localizedCaseInsensitiveContains("(\(login.username))")
+        let originalTitle = showsUsername ? "\(login.title) · \(login.username)" : login.title
+        button.title = name ?? originalTitle
+        button.toolTip = [originalTitle, login.onePasswordLabel, Self.copyHelp].compactMap { $0 }.joined(separator: "\n")
         button.setAccessibilityIdentifier("favorite-copy-\(index)")
         button.copy = copy
+        button.rename = rename
     }
 
     final class CopyButton: NSButton {
         var copy: ((Field) -> Void)?
+        var rename: (() -> Void)?
 
         @objc func copyPassword() { copy?(.password) }
 
@@ -268,7 +402,7 @@ private struct LoginRow: View {
             Monogram(title: login.title, size: 30)
             VStack(alignment: .leading, spacing: 1) {
                 Text(login.title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-                Text(login.username.isEmpty ? "Geen gebruikersnaam" : login.username)
+                Text(subtitle)
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -279,9 +413,11 @@ private struct LoginRow: View {
                     if !login.username.isEmpty { chip(.username) }
                     chip(.password)
                     if login.hasCode { chip(.code) }
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.tertiary)
+                    if login.source == .apple {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                    }
                 }
             }
         }
@@ -289,6 +425,13 @@ private struct LoginRow: View {
         .frame(maxHeight: .infinity)
         .background(RoundedRectangle(cornerRadius: 10).fill(selected ? Color.accentColor.opacity(0.22) : .clear))
         .contentShape(Rectangle())
+    }
+
+    private var subtitle: String {
+        if let label = login.onePasswordLabel {
+            return login.username.isEmpty ? label : "\(login.username) · \(label)"
+        }
+        return login.username.isEmpty ? "Geen gebruikersnaam" : login.username
     }
 
     private func chip(_ field: Field) -> some View {

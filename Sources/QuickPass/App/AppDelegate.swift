@@ -7,9 +7,13 @@ import SwiftUI
 /// panel's keyboard: navigation, copying, opening websites and filling in logins.
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
     private let preferences = Preferences.shared
+    private let terminalMode = OnePasswordCLI.hasTerminal
     private lazy var model: SearchModel = {
         #if DEBUG
-        if Demo.isOn { return SearchModel(preferences: preferences, passwords: DemoPasswords(), persists: false) }
+        if Demo.isOn {
+            return SearchModel(preferences: preferences, passwords: DemoPasswords(),
+                               onePassword: OnePasswordCLI(run: Demo.runOnePassword), persists: false)
+        }
         #endif
         return SearchModel(preferences: preferences)
     }()
@@ -24,7 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     private var panel: SearchPanel!
     private var hotKey: HotKey?
-    private var statusItem: NSStatusItem!
+    private var statusItem: NSStatusItem?
     private let statusMenu = NSMenu()
     /// The app that was in front when the panel opened. Focus goes back to it afterwards.
     private var previousApp: NSRunningApplication?
@@ -39,7 +43,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         panel = SearchPanel(rootView: SearchView(model: model, preferences: preferences,
                                                  activate: { [unowned self] item in activate(item) },
                                                  synchronize: { [unowned self] in synchronizeFromPanel() },
-                                                 copyFavorite: { [unowned self] field, login in copy(field, favorite: login) }))
+                                                 refreshAppleSearch: { [unowned self] in synchronizeFromPanel(searchOnly: true) },
+                                                 toggleFavorite: { [unowned self] login in toggleFavorite(login) },
+                                                 copyFavorite: { [unowned self] field, login in copy(field, favorite: login) }),
+                            terminalMode: terminalMode)
         panel.delegate = self
         model.onUnlock = { [weak self] in
             guard let self, panel.isVisible else { return }
@@ -59,8 +66,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
             self?.lockNow()
         }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didHideApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            guard (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier == PasswordsApp.bundleID else { return }
+            self?.model.refreshAppleFavoritesSilently()
+        }
+        Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            self.model.refreshAppleFavoritesSilently()
+        }
 
-        setUpStatusItem()
+        // A status item created under a terminal can be attributed to that terminal by Control Center.
+        if !terminalMode { setUpStatusItem() }
         observePreferences()
         #if DEBUG
         if Demo.isOn {
@@ -68,25 +84,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return
         }
         #endif
-        if !preferences.didOnboard {
+        if terminalMode || preferences.didOnboard {
+            DispatchQueue.main.async { self.open(showFavorites: true) }
+        } else {
             welcome.show()
         }
     }
 
-    /// Opening QuickPass again while it runs shows Settings. With the menu bar icon hidden,
-    /// that's the way in.
+    /// Reopening from Finder or the Dock brings the favorites panel back.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        #if DEBUG
-        if Demo.isOn { open(showFavorites: true); return false }
-        #endif
-        showSettings()
+        open(showFavorites: true)
         return false
     }
 
     /// Clicking elsewhere closes the panel, except when the app taking focus is Passwords itself,
     /// which happens on purpose for Touch ID and password copies.
     func windowDidResignKey(_ notification: Notification) {
+        if terminalMode { model.reveal = false }
         closeUnlessPasswordsTookFocus()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if notification.object as? NSWindow === panel { model.didClose() }
     }
 
     func applicationDidResignActive(_ notification: Notification) {
@@ -95,8 +114,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     /// The new front app isn't always reported yet when focus starts to move, so check a beat later.
     private func closeUnlessPasswordsTookFocus() {
+        guard !terminalMode else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [self] in
-            guard panel.isVisible, !panel.isKeyWindow, !model.usingPasswords, !model.authenticatingFavorite,
+            guard panel.isVisible, !panel.isKeyWindow, NSApp.modalWindow == nil,
+                  !model.usingPasswords, !model.usingOnePassword, !model.authenticatingFavorite,
                   NSWorkspace.shared.frontmostApplication?.bundleIdentifier != PasswordsApp.bundleID else { return }
             if Date() < reclaimFocusUntil, !clickedAway(since: Date().addingTimeInterval(-1)) { show() } else { close(restoringFocus: false) }
         }
@@ -123,7 +144,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }
             .store(in: &subscriptions)
         preferences.$showMenuBarIcon
-            .sink { [weak self] visible in self?.statusItem.isVisible = visible }
+            .sink { [weak self] visible in self?.statusItem?.isVisible = visible }
             .store(in: &subscriptions)
         // Rebuilt after the change lands, since @Published publishes before the new value is stored.
         Publishers.CombineLatest3(preferences.$copyUsernameShortcut, preferences.$copyPasswordShortcut,
@@ -134,7 +155,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     private func setUpStatusItem() {
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        self.statusItem = statusItem
         guard let button = statusItem.button else { return }
         button.image = MenuBarIcon.image
         button.toolTip = "Favorieten in SnelWachtwoord"
@@ -143,7 +165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         statusMenu.addItem(withTitle: "Zoeken in Wachtwoorden", action: #selector(openFromMenu), keyEquivalent: "").target = self
         statusMenu.addItem(withTitle: "Nu vergrendelen", action: #selector(lockFromMenu), keyEquivalent: "").target = self
-        statusMenu.addItem(withTitle: "Synchroniseer favorieten", action: #selector(synchronizeFromMenu), keyEquivalent: "").target = self
+        statusMenu.addItem(withTitle: "Synchroniseer Apple-favorieten", action: #selector(synchronizeFromMenu), keyEquivalent: "").target = self
         statusMenu.addItem(withTitle: "Instellingen…", action: #selector(showSettings), keyEquivalent: ",").target = self
         statusMenu.addItem(.separator())
         statusMenu.addItem(withTitle: "SnelWachtwoord stoppen", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -166,6 +188,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "Instellingen…", action: #selector(showSettings), keyEquivalent: ",").target = self
         appMenu.addItem(withTitle: "Venster sluiten", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        if terminalMode {
+            appMenu.addItem(withTitle: "Stop SnelWachtwoord", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        }
 
         let editMenu = NSMenu(title: "Bewerken")
         let copyCommands: [(String, Field, Selector)] = [
@@ -229,11 +254,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         present(showFavorites: showFavorites)
     }
 
-    private func synchronizeFromPanel() {
+    private func synchronizeFromPanel(searchOnly: Bool = false) {
         guard model.hasPasswordsAccess else { welcome.show(); return }
         let started = Date()
-        model.synchronizeFavorites { [weak self] in
+        model.synchronizeFavorites(searchOnly: searchOnly) { [weak self] in
             self?.returnToPanel(since: started)
+        }
+    }
+
+    private func toggleFavorite(_ login: Login) {
+        let started = Date()
+        model.toggleFavorite(login) { [weak self] in
+            guard let self, !self.panel.isKeyWindow else { return }
+            self.returnToPanel(since: started)
         }
     }
 
@@ -256,7 +289,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// every keystroke lands here instead of in the app behind it.
     private func show() {
         let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
-        if model.openedFromMenuBar, let button = statusItem.button, let window = button.window,
+        if model.openedFromMenuBar, let button = statusItem?.button, let window = button.window,
            let frame = window.screen?.visibleFrame {
             let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
             let left = min(max(anchor.midX - panel.frame.width / 2, frame.minX), max(frame.minX, frame.maxX - panel.frame.width))
@@ -265,6 +298,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             panel.setFrameTopLeftPoint(NSPoint(x: frame.midX - panel.frame.width / 2, y: frame.maxY - frame.height * 0.16))
         }
         NSApp.activate(ignoringOtherApps: true)
+        if panel.isMiniaturized { panel.deminiaturize(nil) }
         panel.makeKeyAndOrderFront(nil)
     }
 
@@ -392,7 +426,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             if model.detail { model.detail = false } else { close(restoringFocus: true) }
         case (kVK_LeftArrow, []) where model.detail:
             model.detail = false
-        case (kVK_RightArrow, []) where !model.detail && model.selectedLogin != nil:
+        case (kVK_RightArrow, []) where !model.detail && model.canOpenSelectedDetails:
             model.openDetail { [weak self] in self?.returnToPanel() }
             // Typing a new search from the detail view replaces the old one.
             selectSearchText()
@@ -404,15 +438,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             model.startNewLogin()
         case (kVK_Return, []) where model.detail:
             if let item = model.selectedItem { activate(item) }
-        case (kVK_Return, []) where model.showsFavorites && model.selectedLogin != nil:
+        case (kVK_Return, []) where model.selectedLogin != nil && (model.showsFavorites || !model.canOpenSelectedDetails):
             copy(.password)
-        case (kVK_Return, [.command]) where model.selectedLogin != nil:
+        case (kVK_Return, [.command]) where model.canOpenSelectedDetails:
             fill()
         case (kVK_Return, [.command, .option]) where model.selectedLogin?.hasCode == true:
             fillCode()
-        case (kVK_ANSI_O, [.command]) where model.selectedLogin != nil:
+        case (kVK_ANSI_O, [.command]) where model.canOpenSelectedDetails:
             openWebsite()
-        case (kVK_ANSI_O, [.command, .shift]) where model.selectedLogin != nil:
+        case (kVK_ANSI_O, [.command, .shift]) where model.canOpenSelectedDetails:
             openInPasswords()
         case (kVK_Delete, [.command]) where model.detail && model.selectedLogin.map(model.canDelete) == true:
             model.confirmingDelete = true
@@ -433,7 +467,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// The copy commands only apply while the search panel is open.
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
-        case #selector(copyUsername), #selector(copyPassword), #selector(copyCode), #selector(generatePassword): panel.isVisible
+        case #selector(copyUsername), #selector(copyPassword), #selector(copyCode), #selector(generatePassword):
+            panel.isVisible && NSApp.modalWindow == nil
         default: true
         }
     }
