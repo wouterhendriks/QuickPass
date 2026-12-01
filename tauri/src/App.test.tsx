@@ -15,6 +15,7 @@ const api = vi.hoisted(() => ({
   addFavorite: vi.fn(),
   removeFavorite: vi.fn(),
   copyFavorite: vi.fn(),
+  copyUsername: vi.fn(),
   closePanel: vi.fn(),
   setShowDockIcon: vi.fn(),
   onFocus: vi.fn(),
@@ -168,5 +169,19 @@ describe("app window", () => {
     render(<App />);
     await screen.findByRole("searchbox");
     expect(screen.queryByRole("switch", { name: "Toon Dock-icoon" })).toBeNull();
+  });
+});
+
+describe("copying the username", () => {
+  it("copies the username with a right-click on a favorite", async () => {
+    const user = userEvent.setup();
+    api.snapshot.mockResolvedValue({ favorites: [login], logins: [], accessibility: true, shortcut: "⌃⌥⇧Space", showDockIcon: true });
+    api.copyUsername.mockResolvedValue(undefined);
+    render(<App mode="window" />);
+    await user.pointer({ keys: "[MouseRight]", target: await screen.findByRole("button", { name: /Kopieer het wachtwoord van Testlogin/ }) });
+
+    expect(api.copyUsername).toHaveBeenCalledWith(login);
+    expect(api.copyFavorite).not.toHaveBeenCalled();
+    expect(await screen.findByText("Gebruikersnaam van “Testlogin” gekopieerd.")).toBeTruthy();
   });
 });

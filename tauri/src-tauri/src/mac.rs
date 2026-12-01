@@ -114,6 +114,15 @@ pub fn bundle_id_of(pid: i32) -> Option<String> {
     NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?.bundleIdentifier().map(|id| id.to_string())
 }
 
+/// Copies plain text such as a username for this Mac only, without clearing it later.
+pub fn copy_text(value: &str) {
+    on_main(|| {
+        let pasteboard = NSPasteboard::generalPasteboard();
+        pasteboard.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
+        pasteboard.setString_forType(&NSString::from_str(value), unsafe { NSPasteboardTypeString });
+    });
+}
+
 /// Copies a secret for this Mac only and asks clipboard managers not to record it. Clears it after
 /// `clear_after` seconds unless something else was copied meanwhile.
 pub fn copy_secret(value: &str, clear_after: u64) {

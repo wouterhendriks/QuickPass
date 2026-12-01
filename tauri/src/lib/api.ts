@@ -20,6 +20,7 @@ export const api = {
   addFavorite: (login: Login) => invoke<Login[]>("add_favorite", { login }),
   removeFavorite: (login: Login) => invoke<Login[]>("remove_favorite", { login }),
   copyFavorite: (login: Login) => invoke<void>("copy_favorite", { login }),
+  copyUsername: (login: Login) => invoke<void>("copy_username", { login }),
   closePanel: () => invoke<void>("close_panel"),
   onPanelOpened: (handler: () => void) => listen("panel-opened", handler),
   setShowDockIcon: (show: boolean) => invoke<boolean>("set_show_dock_icon", { show }),

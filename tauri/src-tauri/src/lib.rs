@@ -304,6 +304,19 @@ async fn copy_favorite(app: AppHandle, window: WebviewWindow, state: State<'_, S
     result
 }
 
+/// Usernames are not secret, so this needs no local authentication.
+#[tauri::command]
+fn copy_username(app: AppHandle, window: WebviewWindow, login: Login) -> Result<(), AppError> {
+    if login.username.is_empty() {
+        return Err(AppError::NoUsername);
+    }
+    mac::copy_text(&login.username);
+    if window.label() == "panel" {
+        hide_panel(&app, true);
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn close_panel(app: AppHandle) {
     hide_panel(&app, true);
@@ -424,6 +437,7 @@ pub fn run() {
             add_favorite,
             remove_favorite,
             copy_favorite,
+            copy_username,
             close_panel,
             set_show_dock_icon
         ])

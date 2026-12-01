@@ -29,6 +29,7 @@ pub enum AppError {
     NoLocalCopy,
     AuthDenied,
     Busy,
+    NoUsername,
     Store(String),
 }
 
@@ -46,6 +47,7 @@ impl std::fmt::Display for AppError {
             AppError::NoLocalCopy => "Er is geen lokale kopie van dit wachtwoord.",
             AppError::AuthDenied => "De lokale favorieten zijn vergrendeld.",
             AppError::Busy => "Even geduld, de vorige actie loopt nog.",
+            AppError::NoUsername => "Deze inloggegevens hebben geen gebruikersnaam.",
             AppError::Store(_) => "De lokale kopie kon niet worden bijgewerkt.",
         };
         f.write_str(text)

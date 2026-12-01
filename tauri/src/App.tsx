@@ -111,6 +111,14 @@ export default function App({ mode = "panel" }: { mode?: "panel" | "window" }) {
     });
   }
 
+  function copyUsername(login: Login) {
+    if (working) return;
+    run(keyOf(login), async () => {
+      await api.copyUsername(login);
+      if (mode === "window") setMessage({ kind: "status", text: `Gebruikersnaam van “${login.title}” gekopieerd.` });
+    });
+  }
+
   function refresh() {
     run("refresh", async () => {
       const fresh = await api.refreshAppleList();
@@ -182,6 +190,10 @@ export default function App({ mode = "panel" }: { mode?: "panel" | "window" }) {
                 type="button"
                 disabled={!starred}
                 onClick={() => copy(login)}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  if (starred) copyUsername(login);
+                }}
                 aria-label={starred ? `Kopieer het wachtwoord van ${login.title}` : login.title}
                 className="flex min-w-0 flex-1 cursor-pointer flex-col items-start rounded-md px-2 py-1.5 text-left hover:bg-muted disabled:cursor-default disabled:hover:bg-transparent"
               >
