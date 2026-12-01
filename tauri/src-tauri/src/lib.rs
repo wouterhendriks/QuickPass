@@ -153,8 +153,10 @@ fn show_panel_at(app: &AppHandle, anchor: Option<tauri::PhysicalPosition<f64>>) 
         }
         let _ = app.emit("panel-opened", ());
     }
-    mac::activate_self();
+    // Make the panel the key window first: activating then brings only it forward, not the app window.
     let _ = window.show();
+    let _ = window.set_focus();
+    mac::activate_key_window_only();
     let _ = window.set_focus();
 }
 

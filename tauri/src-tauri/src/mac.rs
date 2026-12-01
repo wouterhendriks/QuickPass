@@ -98,6 +98,14 @@ pub fn activate_self() {
     })
 }
 
+/// Activates this app without bringing its other windows along, so opening the panel leaves the
+/// app window where it is.
+pub fn activate_key_window_only() {
+    on_main(|| {
+        NSRunningApplication::currentApplication().activateWithOptions(NSApplicationActivationOptions(0));
+    })
+}
+
 pub fn frontmost_pid() -> Option<i32> {
     NSWorkspace::sharedWorkspace().frontmostApplication().map(|app| app.processIdentifier())
 }

@@ -208,7 +208,7 @@ export default function App({ mode = "panel" }: { mode?: "panel" | "window" }) {
                 aria-label={starred ? `Kopieer het wachtwoord van ${login.title}` : login.title}
                 className="flex min-w-0 flex-1 cursor-pointer flex-col items-start rounded-md px-2 py-1.5 text-left hover:bg-muted disabled:cursor-default disabled:hover:bg-transparent"
               >
-                <span className="truncate text-sm font-medium">
+                <span className="truncate text-sm">
                   <Marked text={login.title} query={query} />
                 </span>
                 <span className="truncate text-sm text-muted-foreground">
