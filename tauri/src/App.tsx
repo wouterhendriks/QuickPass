@@ -4,6 +4,7 @@ import { api, type Login } from "@/lib/api";
 import { keyOf, results } from "@/lib/search";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { Switch } from "@/components/ui/switch";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -17,12 +18,14 @@ import {
 
 type Message = { kind: "status" | "error"; text: string };
 
-export default function App() {
+/** The shortcut panel closes on Esc and after a copy; the app window stays and shows settings. */
+export default function App({ mode = "panel" }: { mode?: "panel" | "window" }) {
   const [query, setQuery] = useState("");
   const [logins, setLogins] = useState<Login[]>([]);
   const [favorites, setFavorites] = useState<Login[]>([]);
   const [accessibility, setAccessibility] = useState(true);
   const [shortcut, setShortcut] = useState("");
+  const [showDockIcon, setShowDockIcon] = useState(true);
   const [message, setMessage] = useState<Message | null>(null);
   const [working, setWorking] = useState<string | null>(null);
   const [removing, setRemoving] = useState<Login | null>(null);
@@ -35,6 +38,7 @@ export default function App() {
     setLogins(snapshot.logins);
     setAccessibility(snapshot.accessibility);
     setShortcut(snapshot.shortcut);
+    setShowDockIcon(snapshot.showDockIcon);
   }, []);
 
   useEffect(() => {
@@ -44,8 +48,21 @@ export default function App() {
       search.current?.focus();
       search.current?.select();
     });
-    return () => void stop.then((unlisten) => unlisten());
+    const stopFocus = api.onFocus(load);
+    return () => {
+      stop.then((unlisten) => unlisten());
+      stopFocus.then((unlisten) => unlisten());
+    };
   }, [load]);
+
+  // macOS sends no event when access is granted, so check while the bar is up.
+  useEffect(() => {
+    if (accessibility) return;
+    const timer = setInterval(async () => {
+      if (await api.accessibility()) setAccessibility(true);
+    }, 1_000);
+    return () => clearInterval(timer);
+  }, [accessibility]);
 
   const favoriteKeys = useMemo(() => new Set(favorites.map(keyOf)), [favorites]);
   const shown = useMemo(() => results(query, logins, favorites), [query, logins, favorites]);
@@ -88,7 +105,10 @@ export default function App() {
 
   function copy(login: Login) {
     if (working) return;
-    run(keyOf(login), () => api.copyFavorite(login));
+    run(keyOf(login), async () => {
+      await api.copyFavorite(login);
+      if (mode === "window") setMessage({ kind: "status", text: `Wachtwoord van “${login.title}” gekopieerd.` });
+    });
   }
 
   function refresh() {
@@ -100,7 +120,7 @@ export default function App() {
   }
 
   function onKeyDown(event: React.KeyboardEvent) {
-    if (event.key === "Escape" && !removing) {
+    if (event.key === "Escape" && !removing && mode === "panel") {
       event.preventDefault();
       api.closePanel();
     } else if (event.key === "ArrowDown") {
@@ -138,9 +158,9 @@ export default function App() {
       </div>
 
       {!accessibility && (
-        <div className="flex items-center justify-between gap-3 border-b bg-muted px-4 py-2 text-sm">
+        <div className="flex items-center justify-between gap-3 border-b bg-warning px-4 py-2 text-sm text-warning-foreground">
           <span>Geef toegang via Toegankelijkheid om Apple-logins toe te voegen.</span>
-          <Button size="sm" variant="outline" onClick={() => api.requestAccessibility().then(load)}>
+          <Button size="sm" variant="outline" onClick={() => api.requestAccessibility()}>
             Geef toegang
           </Button>
         </div>
@@ -188,8 +208,19 @@ export default function App() {
           role={message?.kind === "error" ? "alert" : "status"}
           className={`min-w-0 flex-1 truncate ${message?.kind === "error" ? "text-destructive" : "text-muted-foreground"}`}
         >
-          {message?.text ?? (shortcut ? `${shortcut} opent dit paneel` : "")}
+          {message?.text ?? (shortcut ? `${shortcut} opent ${mode === "window" ? "het snelpaneel" : "dit paneel"}` : "")}
         </p>
+        {mode === "window" && (
+          <label className="flex cursor-pointer items-center gap-2 whitespace-nowrap">
+            <Switch
+              checked={showDockIcon}
+              onCheckedChange={(show) =>
+                api.setShowDockIcon(show).then(setShowDockIcon, (error) => setMessage({ kind: "error", text: String(error) }))
+              }
+            />
+            Toon Dock-icoon
+          </label>
+        )}
         <Button size="sm" variant="ghost" onClick={refresh} disabled={working !== null}>
           {working === "refresh" ? <Spinner /> : <RefreshCw />}
           Ververs Apple-zoeklijst

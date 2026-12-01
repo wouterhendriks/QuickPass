@@ -179,17 +179,19 @@ pub fn observe_lock(locked: impl Fn() + Clone + 'static) {
 
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
-    fn CGEventGetIntegerValueField(event: *const c_void, field: u32) -> i64;
+    fn CGEventGetLocation(event: *const c_void) -> crate::ax::Pair;
 }
-const CG_EVENT_TARGET_UNIX_PROCESS_ID: u32 = 40;
 
 /// Reports the bundle ID of the app under every mouse click in another app. Call once, on the main thread.
 pub fn observe_clicks(clicked: impl Fn(Option<String>) + 'static) {
     let handler = RcBlock::new(move |event: NonNull<NSEvent>| {
+        // A global monitor's event reports this app as its target, so look at what is under the mouse.
         let cg: *const c_void = unsafe { msg_send![event.as_ref(), CGEvent] };
-        let pid = if cg.is_null() { 0 } else { unsafe { CGEventGetIntegerValueField(cg, CG_EVENT_TARGET_UNIX_PROCESS_ID) } };
-        let target = if pid > 0 { bundle_id_of(pid as i32) } else { None };
-        clicked(target.or_else(|| frontmost_pid().and_then(bundle_id_of)));
+        let target = (!cg.is_null())
+            .then(|| unsafe { CGEventGetLocation(cg) })
+            .and_then(|point| crate::ax::pid_at(point.a, point.b))
+            .and_then(bundle_id_of);
+        clicked(target);
     });
     let monitor = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(
         NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown,

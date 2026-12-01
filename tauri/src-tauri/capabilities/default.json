@@ -2,6 +2,11 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Capability for SnelWachtwoord Proef",
-  "windows": ["panel"],
-  "permissions": ["core:default"]
+  "windows": [
+    "panel",
+    "main"
+  ],
+  "permissions": [
+    "core:default"
+  ]
 }

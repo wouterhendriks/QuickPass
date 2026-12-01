@@ -14,6 +14,9 @@ type AXUIElementRef = CFTypeRef;
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
     fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
+    fn AXUIElementCreateSystemWide() -> AXUIElementRef;
+    fn AXUIElementCopyElementAtPosition(element: AXUIElementRef, x: f32, y: f32, out: *mut AXUIElementRef) -> i32;
+    fn AXUIElementGetPid(element: AXUIElementRef, pid: *mut i32) -> i32;
     fn AXUIElementCopyAttributeValue(element: AXUIElementRef, attribute: CFStringRef, value: *mut CFTypeRef) -> i32;
     fn AXUIElementSetAttributeValue(element: AXUIElementRef, attribute: CFStringRef, value: CFTypeRef) -> i32;
     fn AXUIElementPerformAction(element: AXUIElementRef, action: CFStringRef) -> i32;
@@ -33,12 +36,32 @@ pub fn is_trusted() -> bool {
     unsafe { AXIsProcessTrusted() }
 }
 
-/// Adds this app to Privacy & Security > Accessibility and shows macOS' own prompt.
-pub fn request_trust() -> bool {
+/// Lists this app under Privacy & Security > Accessibility and opens that pane. macOS' own prompt
+/// often doesn't show for a menu bar app, so the Swift app does the same.
+pub fn open_trust_settings() {
     unsafe {
         let key = CFString::wrap_under_get_rule(kAXTrustedCheckOptionPrompt);
-        let options = CFDictionary::from_CFType_pairs(&[(key.as_CFType(), CFBoolean::true_value().as_CFType())]);
-        AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef())
+        let options = CFDictionary::from_CFType_pairs(&[(key.as_CFType(), CFBoolean::false_value().as_CFType())]);
+        AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef());
+    }
+    let _ = std::process::Command::new("/usr/bin/open")
+        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+        .status();
+}
+
+/// The process that owns whatever is on screen at this point, in top-left based coordinates.
+pub fn pid_at(x: f64, y: f64) -> Option<i32> {
+    unsafe {
+        let system = CFType::wrap_under_create_rule(AXUIElementCreateSystemWide());
+        // Called for every click, so a hung app must not stall it.
+        AXUIElementSetMessagingTimeout(system.as_CFTypeRef(), 0.25);
+        let mut element: AXUIElementRef = null();
+        if AXUIElementCopyElementAtPosition(system.as_CFTypeRef(), x as f32, y as f32, &mut element) != 0 || element.is_null() {
+            return None;
+        }
+        let element = CFType::wrap_under_create_rule(element);
+        let mut pid = 0;
+        (AXUIElementGetPid(element.as_CFTypeRef(), &mut pid) == 0 && pid > 0).then_some(pid)
     }
 }
 

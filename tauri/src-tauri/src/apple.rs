@@ -17,14 +17,18 @@ pub struct Passwords {
     reveal_label: String,
     /// Called right before Passwords comes forward for Touch ID, so the panel can step aside.
     pub on_unlock: Box<dyn Fn() + Send + Sync>,
+    /// Called once Passwords is unlocked and hidden again, so the panel can come back while the
+    /// rest of the action reads on.
+    pub on_unlocked: Box<dyn Fn() + Send + Sync>,
 }
 
 impl Passwords {
-    pub fn new(on_unlock: Box<dyn Fn() + Send + Sync>) -> Self {
+    pub fn new(on_unlock: Box<dyn Fn() + Send + Sync>, on_unlocked: Box<dyn Fn() + Send + Sync>) -> Self {
         Self {
             no_username_label: mac::passwords_string("no user name (label)", "no user name"),
             reveal_label: mac::passwords_string("Reveal Password", "Reveal Password"),
             on_unlock,
+            on_unlocked,
         }
     }
 
@@ -245,6 +249,9 @@ impl Passwords {
             false
         })();
         mac::hide_passwords();
+        if unlocked {
+            (self.on_unlocked)();
+        }
         unlocked
     }
 

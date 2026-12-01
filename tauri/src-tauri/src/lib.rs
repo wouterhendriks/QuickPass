@@ -2,6 +2,7 @@ mod apple;
 mod ax;
 mod favorites;
 mod mac;
+mod settings;
 mod store;
 
 use favorites::{AppError, Favorites, Login};
@@ -19,12 +20,30 @@ const SHORTCUT_LABEL: &str = "⌃⌥⇧Space";
 const CLEAR_CLIPBOARD_AFTER: u64 = 60;
 /// Clicks on these belong to the running action (Touch ID, Passwords' own unlock), not a click away.
 const PART_OF_ACTION: [&str; 3] = [mac::PASSWORDS, "com.apple.LocalAuthentication.UIAgent", "com.apple.SecurityAgent"];
+/// The panel stays up next to System Settings while access is being granted.
+const SETTINGS: &str = "com.apple.systempreferences";
 
 static BUSY: AtomicBool = AtomicBool::new(false);
 static FAVORITES_UNLOCKED: AtomicBool = AtomicBool::new(false);
 static LAST_CLICK_AWAY: AtomicU64 = AtomicU64::new(0);
 static RECLAIM_UNTIL: AtomicU64 = AtomicU64::new(0);
 static PREVIOUS_APP: AtomicI32 = AtomicI32::new(0);
+/// When the running Passwords action started, for bringing the panel back after Touch ID.
+static ACTION_STARTED: AtomicU64 = AtomicU64::new(0);
+/// Whether the running action started in the app window rather than the shortcut panel.
+static ACTION_FROM_MAIN: AtomicBool = AtomicBool::new(false);
+
+/// Panel decisions only (event names and bundle IDs, never logins), in
+/// ~/Library/Logs/SnelWachtwoord Proef/panel.log, to see why the panel did or didn't come back.
+fn diag(message: &str) {
+    use std::io::Write;
+    let Some(home) = std::env::var_os("HOME") else { return };
+    let dir = std::path::Path::new(&home).join("Library/Logs/SnelWachtwoord Proef");
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("panel.log")) {
+        let _ = writeln!(file, "{} {message}", now_ms());
+    }
+}
 
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
@@ -34,6 +53,7 @@ struct Shared {
     favorites: Favorites<store::Keychain, store::JsonFile>,
     search_list: store::JsonFile,
     passwords: apple::Passwords,
+    settings: settings::SettingsFile,
     /// Passwords is driven one action at a time.
     passwords_lock: Mutex<()>,
 }
@@ -47,6 +67,7 @@ struct Snapshot {
     logins: Vec<Login>,
     accessibility: bool,
     shortcut: &'static str,
+    show_dock_icon: bool,
 }
 
 /// Marks the app busy so clicks in Passwords or Touch ID don't close the panel.
@@ -69,8 +90,47 @@ fn panel(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window("panel")
 }
 
+fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
+    app.get_webview_window("main")
+}
+
+fn show_main(app: &AppHandle) {
+    let Some(window) = main_window(app) else { return };
+    diag("show main");
+    mac::activate_self();
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+}
+
+fn dock_policy(show: bool) -> tauri::ActivationPolicy {
+    if show { tauri::ActivationPolicy::Regular } else { tauri::ActivationPolicy::Accessory }
+}
+
+/// Remembers where an action that may go through Passwords or Touch ID started.
+fn start_action(window: &WebviewWindow) -> u64 {
+    let started = now_ms();
+    ACTION_STARTED.store(started, Ordering::SeqCst);
+    ACTION_FROM_MAIN.store(window.label() == "main", Ordering::SeqCst);
+    started
+}
+
+/// Brings back the window the action started from, unless the user clicked another app meanwhile.
+fn return_after_action(app: &AppHandle, started: u64) {
+    if !ACTION_FROM_MAIN.load(Ordering::SeqCst) {
+        return return_to_panel(app, started);
+    }
+    if LAST_CLICK_AWAY.load(Ordering::SeqCst) > started {
+        diag("return: main skipped, clicked away during the action");
+        return;
+    }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || show_main(&handle));
+}
+
 fn show_panel(app: &AppHandle) {
     let Some(window) = panel(app) else { return };
+    diag("show");
     if !window.is_visible().unwrap_or(false) {
         let own = std::process::id() as i32;
         if let Some(pid) = mac::frontmost_pid().filter(|&pid| pid != own) {
@@ -87,6 +147,7 @@ fn show_panel(app: &AppHandle) {
 /// Hides the panel. Gives focus back to the app it was opened from unless the user clicked away.
 fn hide_panel(app: &AppHandle, restore_focus: bool) {
     let Some(window) = panel(app) else { return };
+    diag(&format!("hide, restore focus {restore_focus}"));
     let _ = window.hide();
     let previous = PREVIOUS_APP.swap(0, Ordering::SeqCst);
     if restore_focus && previous > 0 {
@@ -98,8 +159,10 @@ fn hide_panel(app: &AppHandle, restore_focus: bool) {
 /// search, unless the user deliberately clicked another app meanwhile.
 fn return_to_panel(app: &AppHandle, started: u64) {
     if LAST_CLICK_AWAY.load(Ordering::SeqCst) > started {
+        diag("return: skipped, clicked away during the action");
         return;
     }
+    diag("return: showing panel");
     // When Passwords hides, macOS hands focus back to the previous app a moment later.
     RECLAIM_UNTIL.store(now_ms() + 1_000, Ordering::SeqCst);
     let handle = app.clone();
@@ -112,7 +175,7 @@ fn on_panel_blur(app: &AppHandle) {
     std::thread::spawn(move || {
         // The new front app isn't always reported yet when focus starts to move.
         std::thread::sleep(std::time::Duration::from_millis(50));
-        if BUSY.load(Ordering::SeqCst) {
+        if BUSY.load(Ordering::SeqCst) || mac::frontmost_pid().and_then(mac::bundle_id_of).as_deref() == Some(SETTINGS) {
             return;
         }
         let inner = handle.clone();
@@ -122,6 +185,8 @@ fn on_panel_blur(app: &AppHandle) {
                 return;
             }
             let clicked_away = LAST_CLICK_AWAY.load(Ordering::SeqCst) + 200 >= blurred_at;
+            let front = mac::frontmost_pid().and_then(mac::bundle_id_of);
+            diag(&format!("blur: front {front:?}, clicked away {clicked_away}"));
             if now_ms() < RECLAIM_UNTIL.load(Ordering::SeqCst) && !clicked_away {
                 show_panel(&inner);
             } else {
@@ -142,19 +207,37 @@ fn snapshot(state: State<SharedState>) -> Snapshot {
         logins: state.search_list.load_logins(),
         accessibility: ax::is_trusted(),
         shortcut: SHORTCUT_LABEL,
+        show_dock_icon: state.settings.load().show_dock_icon,
     }
 }
 
+/// Shows or hides the Dock icon (and the app in ⌘Tab) right away and remembers the choice.
 #[tauri::command]
-fn request_accessibility() -> bool {
-    ax::request_trust()
+fn set_show_dock_icon(app: AppHandle, state: State<SharedState>, show: bool) -> Result<bool, AppError> {
+    let mut settings = state.settings.load();
+    settings.show_dock_icon = show;
+    state.settings.save(&settings).map_err(|e| AppError::Store(e.to_string()))?;
+    app.set_activation_policy(dock_policy(show)).map_err(|e| AppError::Store(e.to_string()))?;
+    // Changing the policy can push the window behind other apps; bring it back.
+    show_main(&app);
+    Ok(show)
+}
+
+#[tauri::command]
+fn accessibility() -> bool {
+    ax::is_trusted()
+}
+
+#[tauri::command]
+fn request_accessibility() {
+    ax::open_trust_settings();
 }
 
 /// Reloads titles and usernames from Passwords. Never stores passwords.
 #[tauri::command]
-async fn refresh_apple_list(app: AppHandle, state: State<'_, SharedState>) -> Result<Vec<Login>, AppError> {
+async fn refresh_apple_list(app: AppHandle, window: WebviewWindow, state: State<'_, SharedState>) -> Result<Vec<Login>, AppError> {
     let shared = state.inner().clone();
-    let started = now_ms();
+    let started = start_action(&window);
     let result = blocking(move || {
         let _busy = BusyGuard::start()?;
         let _one = shared.passwords_lock.lock().map_err(|e| AppError::Store(e.to_string()))?;
@@ -163,21 +246,23 @@ async fn refresh_apple_list(app: AppHandle, state: State<'_, SharedState>) -> Re
         Ok(logins)
     })
     .await;
-    return_to_panel(&app, started);
+    diag(&format!("refresh: {} after {} ms", if result.is_ok() { "ok" } else { "error" }, now_ms() - started));
+    return_after_action(&app, started);
     result
 }
 
 #[tauri::command]
-async fn add_favorite(app: AppHandle, state: State<'_, SharedState>, login: Login) -> Result<Vec<Login>, AppError> {
+async fn add_favorite(app: AppHandle, window: WebviewWindow, state: State<'_, SharedState>, login: Login) -> Result<Vec<Login>, AppError> {
     let shared = state.inner().clone();
-    let started = now_ms();
+    let started = start_action(&window);
     let result = blocking(move || {
         let _busy = BusyGuard::start()?;
         let _one = shared.passwords_lock.lock().map_err(|e| AppError::Store(e.to_string()))?;
         shared.favorites.add(&login, &shared.passwords)
     })
     .await;
-    return_to_panel(&app, started);
+    diag(&format!("add: {} after {} ms", if result.is_ok() { "ok" } else { "error" }, now_ms() - started));
+    return_after_action(&app, started);
     result
 }
 
@@ -189,9 +274,9 @@ async fn remove_favorite(state: State<'_, SharedState>, login: Login) -> Result<
 
 /// Copies from the local copy only. The first copy after starting or locking asks macOS to authenticate.
 #[tauri::command]
-async fn copy_favorite(app: AppHandle, state: State<'_, SharedState>, login: Login) -> Result<(), AppError> {
+async fn copy_favorite(app: AppHandle, window: WebviewWindow, state: State<'_, SharedState>, login: Login) -> Result<(), AppError> {
     let shared = state.inner().clone();
-    let started = now_ms();
+    let started = start_action(&window);
     let needs_auth = !FAVORITES_UNLOCKED.load(Ordering::SeqCst);
     let result = blocking(move || {
         let _busy = BusyGuard::start()?;
@@ -207,11 +292,13 @@ async fn copy_favorite(app: AppHandle, state: State<'_, SharedState>, login: Log
     })
     .await;
     match result {
-        Ok(()) => {
+        // From the panel, focus goes back to the app to paste in; the app window stays.
+        Ok(()) if !ACTION_FROM_MAIN.load(Ordering::SeqCst) => {
             let handle = app.clone();
             let _ = app.run_on_main_thread(move || hide_panel(&handle, true));
         }
-        Err(_) if needs_auth => return_to_panel(&app, started),
+        Ok(()) => {}
+        Err(_) if needs_auth => return_after_action(&app, started),
         Err(_) => {}
     }
     result
@@ -236,30 +323,54 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
-            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             let data = app.path().app_data_dir()?;
+            let settings = settings::SettingsFile(data.join("settings.json"));
+            let show_dock_icon = settings.load().show_dock_icon;
+            app.set_activation_policy(dock_policy(show_dock_icon));
             let handle = app.handle().clone();
+            let back = app.handle().clone();
             let shared: SharedState = Arc::new(Shared {
                 favorites: Favorites::new(store::Keychain, store::JsonFile(data.join("favorites.json"))),
                 search_list: store::JsonFile(data.join("logins.json")),
                 passwords: apple::Passwords::new(Box::new(move || {
                     // Step aside so Passwords' unlock window and Touch ID are visible.
+                    if ACTION_FROM_MAIN.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    diag("unlock: hiding panel for Touch ID");
                     let inner = handle.clone();
                     let _ = handle.run_on_main_thread(move || {
                         if let Some(window) = panel(&inner) {
                             let _ = window.hide();
                         }
                     });
+                }), Box::new(move || {
+                    diag("unlock: done, panel comes back while reading continues");
+                    return_after_action(&back, ACTION_STARTED.load(Ordering::SeqCst));
                 })),
+                settings,
                 passwords_lock: Mutex::new(()),
             });
             app.manage(shared);
 
             mac::observe_lock(|| FAVORITES_UNLOCKED.store(false, Ordering::SeqCst));
-            mac::observe_clicks(|target| {
+            let clicks = app.handle().clone();
+            mac::observe_clicks(move |target| {
                 let part_of_action = target.as_deref().is_some_and(|t| PART_OF_ACTION.contains(&t));
-                if !(BUSY.load(Ordering::SeqCst) && part_of_action) {
-                    LAST_CLICK_AWAY.store(now_ms(), Ordering::SeqCst);
+                let busy = BUSY.load(Ordering::SeqCst);
+                if busy && part_of_action {
+                    return;
+                }
+                LAST_CLICK_AWAY.store(now_ms(), Ordering::SeqCst);
+                diag(&format!("click away: {target:?}, busy {busy}"));
+                // A global monitor only sees clicks in other apps, so this is a click away, also while
+                // an action reads on in the background. System Settings is exempt while granting access.
+                if target.as_deref() != Some(SETTINGS) {
+                    if let Some(window) = panel(&clicks) {
+                        if window.is_visible().unwrap_or(false) {
+                            hide_panel(&clicks, false);
+                        }
+                    }
                 }
             });
 
@@ -268,14 +379,16 @@ pub fn run() {
                 Code::Space,
             ))?;
 
+            let main = MenuItemBuilder::with_id("main", "Open SnelWachtwoord Proef").build(app)?;
             let open = MenuItemBuilder::with_id("open", format!("Open paneel ({SHORTCUT_LABEL})")).build(app)?;
             let quit = MenuItemBuilder::with_id("quit", "Stop SnelWachtwoord Proef").build(app)?;
-            let menu = MenuBuilder::new(app).items(&[&open]).separator().items(&[&quit]).build()?;
+            let menu = MenuBuilder::new(app).items(&[&main, &open]).separator().items(&[&quit]).build()?;
             TrayIconBuilder::with_id("tray")
                 .icon_templated(tauri::include_image!("icons/tray.png"))
                 .tooltip("SnelWachtwoord Proef")
                 .menu(&menu)
                 .on_menu_event(|app, event| match event.id().as_ref() {
+                    "main" => show_main(app),
                     "open" => show_panel(app),
                     "quit" => app.exit(0),
                     _ => {}
@@ -290,18 +403,36 @@ pub fn run() {
                     }
                 });
             }
-            show_panel(app.handle());
+            if let Some(window) = main_window(app.handle()) {
+                let inner = window.clone();
+                // Closing the window keeps the app running in the menu bar, like Polly.
+                window.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        let _ = inner.hide();
+                    }
+                });
+            }
+            if show_dock_icon { show_main(app.handle()) } else { show_panel(app.handle()) }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             snapshot,
+            accessibility,
             request_accessibility,
             refresh_apple_list,
             add_favorite,
             remove_favorite,
             copy_favorite,
-            close_panel
+            close_panel,
+            set_show_dock_icon
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running SnelWachtwoord Proef");
+        .build(tauri::generate_context!())
+        .expect("error while building SnelWachtwoord Proef")
+        .run(|app, event| {
+            // Clicking the Dock icon with no window open shows the app window.
+            if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = event {
+                show_main(app);
+            }
+        });
 }

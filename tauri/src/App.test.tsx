@@ -10,11 +10,14 @@ const other: Login = { title: "Ander", username: "x" };
 const api = vi.hoisted(() => ({
   snapshot: vi.fn(),
   requestAccessibility: vi.fn(),
+  accessibility: vi.fn(),
   refreshAppleList: vi.fn(),
   addFavorite: vi.fn(),
   removeFavorite: vi.fn(),
   copyFavorite: vi.fn(),
   closePanel: vi.fn(),
+  setShowDockIcon: vi.fn(),
+  onFocus: vi.fn(),
   onPanelOpened: vi.fn(),
 }));
 vi.mock("@/lib/api", () => ({ api }));
@@ -36,6 +39,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   api.snapshot.mockResolvedValue({ favorites: [], logins: [login, other], accessibility: true, shortcut: "⌃⌥⇧Space" });
   api.onPanelOpened.mockResolvedValue(() => {});
+  api.onFocus.mockResolvedValue(() => {});
 });
 afterEach(cleanup);
 
@@ -110,5 +114,59 @@ describe("copying", () => {
     render(<App />);
     await user.click(await screen.findByRole("button", { name: /Kopieer het wachtwoord van Testlogin/ }));
     expect(api.copyFavorite).toHaveBeenCalledWith(login);
+  });
+});
+
+describe("Accessibility access", () => {
+  it("drops the access bar by itself once macOS grants access", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      api.snapshot.mockResolvedValue({ favorites: [], logins: [], accessibility: false, shortcut: "⌃⌥⇧Space" });
+      api.accessibility.mockResolvedValue(false);
+      render(<App />);
+      expect(await screen.findByRole("button", { name: "Geef toegang" })).toBeTruthy();
+
+      api.accessibility.mockResolvedValue(true);
+      await act(async () => vi.advanceTimersByTimeAsync(2_000));
+      expect(screen.queryByRole("button", { name: "Geef toegang" })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("app window", () => {
+  beforeEach(() => {
+    api.snapshot.mockResolvedValue({
+      favorites: [login], logins: [login], accessibility: true, shortcut: "⌃⌥⇧Space", showDockIcon: true,
+    });
+  });
+
+  it("turns the Dock icon off with a switch", async () => {
+    const user = userEvent.setup();
+    api.setShowDockIcon.mockResolvedValue(false);
+    render(<App mode="window" />);
+    const dock = await screen.findByRole("switch", { name: "Toon Dock-icoon" });
+    expect(dock.getAttribute("aria-checked")).toBe("true");
+
+    await user.click(dock);
+    expect(api.setShowDockIcon).toHaveBeenCalledWith(false);
+    expect(screen.getByRole("switch", { name: "Toon Dock-icoon" }).getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("stays open on Esc and confirms a copy in the window", async () => {
+    const user = userEvent.setup();
+    api.copyFavorite.mockResolvedValue(undefined);
+    render(<App mode="window" />);
+    await user.click(await screen.findByRole("button", { name: /Kopieer het wachtwoord van Testlogin/ }));
+    expect(await screen.findByText("Wachtwoord van “Testlogin” gekopieerd.")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(api.closePanel).not.toHaveBeenCalled();
+  });
+
+  it("has no Dock switch in the shortcut panel", async () => {
+    render(<App />);
+    await screen.findByRole("searchbox");
+    expect(screen.queryByRole("switch", { name: "Toon Dock-icoon" })).toBeNull();
   });
 });

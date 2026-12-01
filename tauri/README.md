@@ -6,16 +6,16 @@ A small menu bar app next to the Swift SnelWachtwoord, to prove the daily Apple 
 
 ```bash
 pnpm --dir tauri test                                    # React panel tests (vitest, jsdom)
-cargo test --manifest-path tauri/src-tauri/Cargo.toml    # Favorite rules (Rust)
+pnpm --dir tauri test:rust                               # Favorite rules (Rust)
 pnpm --dir tauri build                                   # tsc + vite build
 tauri/scripts/install.sh                                 # Signed build, installed as an update on /Applications/SnelWachtwoord Proef.app
 ```
 
-`install.sh` signs every build with the same Apple Development identity and prints the designated requirement, which names the bundle ID and certificate, not the build's hashes. Rust is pinned to 1.99 in `src-tauri/rust-toolchain.toml` (Tauri 2.13 needs 1.92 or newer).
+`install.sh` signs every build with the same Apple Development identity and prints the designated requirement, which names the bundle ID and certificate, not the build's hashes. Rust is pinned to 1.99 in `rust-toolchain.toml`, which cargo only finds from inside `tauri/` (Tauri 2.13 needs 1.92 or newer).
 
 ## What it does
 
-1. Press ⌃⌥⇧Space in any app. The panel shows your favorites.
+1. Press ⌃⌥⇧Space in any app. The panel shows your favorites. The app window (Dock icon, ⌘Tab, or **Open SnelWachtwoord Proef** in the menu bar) offers the same search and favorites and stays open; closing it keeps the app in the menu bar. **Toon Dock-icoon** in the window turns the Dock icon off or on (on by default).
 2. **Ververs Apple-zoeklijst** reads titles and usernames from Apple Passwords (it may ask for Touch ID). Typing only searches that saved list and leaves Passwords alone.
 3. Click the star next to a login. The app reads that one login's password through Passwords' own Reveal Password, saves it in the login Keychain, and only then fills the star and shows a confirmation. The panel comes back with the same search unless you clicked another app meanwhile.
 4. Click a favorite to copy its password from the local copy, with Passwords closed. The first copy after starting, locking the screen or sleeping asks for Touch ID or your login password. The clipboard stays on this Mac, is marked concealed, and is cleared after 60 seconds.
@@ -27,7 +27,10 @@ tauri/scripts/install.sh                                 # Signed build, install
 - `src-tauri/src/apple.rs`: Apple Passwords through Accessibility, ported from `Sources/QuickPass/Passwords/PasswordsApp.swift`
 - `src-tauri/src/ax.rs`, `mac.rs`: Accessibility, AppKit, LocalAuthentication and clipboard calls
 - `src-tauri/src/store.rs`: Keychain item and JSON files
-- `src-tauri/src/lib.rs`: panel, shortcut, menu bar icon and commands
+- `src-tauri/src/lib.rs`: panel, app window, Dock icon, shortcut, menu bar icon and commands
+- `src-tauri/src/settings.rs`: the Dock icon setting, with tests
 - `src/App.tsx`: the panel, with `src/App.test.tsx`
+
+Panel decisions (show, hide, blur, clicks in other apps, action durations; never logins) go to `~/Library/Logs/SnelWachtwoord Proef/panel.log`.
 
 Not ported yet: 1Password, silent background refresh of Apple copies, details view, new logins, the generator and settings. The Swift app remains the daily app.
