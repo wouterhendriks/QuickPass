@@ -1,0 +1,33 @@
+# SnelWachtwoord Proef (Tauri 2 + React)
+
+A small menu bar app next to the Swift SnelWachtwoord, to prove the daily Apple favorite flow on Tauri 2, React and Rust before any migration. It has its own name, bundle ID (`nl.webwerf.snelwachtwoord.proef`), shortcut (⌃⌥⇧Space, the Swift app keeps ⌃⌥Space), Keychain item (service `nl.webwerf.snelwachtwoord.proef`) and data folder (`~/Library/Application Support/nl.webwerf.snelwachtwoord.proef`). It never reads or changes the Swift app's favorites.
+
+## Commands
+
+```bash
+pnpm --dir tauri test                                    # React panel tests (vitest, jsdom)
+cargo test --manifest-path tauri/src-tauri/Cargo.toml    # Favorite rules (Rust)
+pnpm --dir tauri build                                   # tsc + vite build
+tauri/scripts/install.sh                                 # Signed build, installed as an update on /Applications/SnelWachtwoord Proef.app
+```
+
+`install.sh` signs every build with the same Apple Development identity and prints the designated requirement, which names the bundle ID and certificate, not the build's hashes. Rust is pinned to 1.99 in `src-tauri/rust-toolchain.toml` (Tauri 2.13 needs 1.92 or newer).
+
+## What it does
+
+1. Press ⌃⌥⇧Space in any app. The panel shows your favorites.
+2. **Ververs Apple-zoeklijst** reads titles and usernames from Apple Passwords (it may ask for Touch ID). Typing only searches that saved list and leaves Passwords alone.
+3. Click the star next to a login. The app reads that one login's password through Passwords' own Reveal Password, saves it in the login Keychain, and only then fills the star and shows a confirmation. The panel comes back with the same search unless you clicked another app meanwhile.
+4. Click a favorite to copy its password from the local copy, with Passwords closed. The first copy after starting, locking the screen or sleeping asks for Touch ID or your login password. The clipboard stays on this Mac, is marked concealed, and is cleared after 60 seconds.
+5. Click a filled star to remove a favorite. The dialog names it and says the login stays in Passwords. Cancel keeps star and copy; removing drops only the star and the local copy.
+
+## Code
+
+- `src-tauri/src/favorites.rs`: the rules (star after save, failed read keeps the old copy, remove touches only local data), with tests
+- `src-tauri/src/apple.rs`: Apple Passwords through Accessibility, ported from `Sources/QuickPass/Passwords/PasswordsApp.swift`
+- `src-tauri/src/ax.rs`, `mac.rs`: Accessibility, AppKit, LocalAuthentication and clipboard calls
+- `src-tauri/src/store.rs`: Keychain item and JSON files
+- `src-tauri/src/lib.rs`: panel, shortcut, menu bar icon and commands
+- `src/App.tsx`: the panel, with `src/App.test.tsx`
+
+Not ported yet: 1Password, silent background refresh of Apple copies, details view, new logins, the generator and settings. The Swift app remains the daily app.
