@@ -6,10 +6,11 @@ import Vision
 private final class FixturePasswords: PasswordsApp {
     private var unlocked = false
     override var isRunning: Bool { true }
-    override var hasAccess: Bool { true }
+    var accessAllowed = true
+    override var hasAccess: Bool { accessAllowed }
     override var canRefreshFavoritesSilently: Bool { false }
     override func visibleLogins(matching term: String) -> [Login] { [] }
-    override func favoritePassword(for login: Login) throws -> String? {
+    override func favoritePassword(for login: Login, fromLoadedList: Bool = false) throws -> String? {
         guard unlocked else { throw PasswordsError.locked }
         return "fixture-password"
     }
@@ -23,7 +24,8 @@ struct FavoritePanelTests {
         app.setActivationPolicy(.accessory)
         app.finishLaunching()
         let store = FavoritePasswordStore(inMemory: true)
-        let model = SearchModel(preferences: .shared, passwords: FixturePasswords(), persists: false, favoriteStore: store)
+        let passwords = FixturePasswords()
+        let model = SearchModel(preferences: .shared, passwords: passwords, persists: false, favoriteStore: store)
         let delegate = AppDelegate(model: model)
         delegate.setUpSearchPanel()
         _ = delegate.applicationShouldHandleReopen(app, hasVisibleWindows: false)
@@ -78,5 +80,14 @@ struct FavoritePanelTests {
             precondition(sawDialog && model.favorites.contains(login) == !confirm && (saved[login] != nil) == !confirm)
             if confirm { precondition(model.status == "“Voorbeeld” is uit je favorieten verwijderd.") }
         }
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 1.1))
+        passwords.accessAllowed = false
+        delegate.toggleFavorite(login)
+        precondition(model.status == SearchModel.accessibilityMessage)
+        otherWindow.makeKeyAndOrderFront(nil)
+        // The fixture uses two windows in one app. Opening System Settings also deactivates the app.
+        delegate.applicationDidResignActive(Notification(name: NSApplication.didResignActiveNotification))
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
+        precondition(!panel.isKeyWindow && !panel.isVisible, "A denied favorite action kept the panel open (key: \(panel.isKeyWindow), visible: \(panel.isVisible), other key: \(otherWindow.isKeyWindow))")
     }
 }

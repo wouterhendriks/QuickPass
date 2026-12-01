@@ -296,7 +296,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         let started = Date()
         model.toggleFavorite(login) { [weak self] in
-            self?.returnToPanel(since: started)
+            guard let self, model.hasPasswordsAccess else { return }
+            returnToPanel(since: started)
         }
     }
 

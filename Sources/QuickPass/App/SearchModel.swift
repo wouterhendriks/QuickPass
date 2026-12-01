@@ -678,7 +678,7 @@ final class SearchModel: ObservableObject {
                 for login in Login.favorites(in: list, pinned: pinned) {
                     try self.checkSyncGeneration(generation)
                     do {
-                        guard let password = try self.passwords.favoritePassword(for: login), !password.isEmpty else { throw PasswordsError.copyFailed }
+                        guard let password = try self.passwords.favoritePassword(for: login, fromLoadedList: true), !password.isEmpty else { throw PasswordsError.copyFailed }
                         passwords[login] = password
                     } catch {
                         failed.insert(login)

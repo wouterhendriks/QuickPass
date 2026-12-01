@@ -91,7 +91,7 @@ final class DemoPasswords: PasswordsApp {
         return out
     }
 
-    override func favoritePassword(for login: Login) throws -> String? {
+    override func favoritePassword(for login: Login, fromLoadedList: Bool = false) throws -> String? {
         guard entry(login) != nil else { throw PasswordsError.notFound }
         return password(for: login)
     }

@@ -159,7 +159,7 @@ class PasswordsApp {
         let code = login.mayHaveCode ? field("VerificationCodeField", in: window)?.filter(\.isNumber) ?? "" : ""
         if !code.isEmpty { out[.code] = code }
         // Revealing clears the selection afterwards, so it comes after the pane's other fields.
-        out[.password] = try copyPassword ? password(in: window, for: login, website: out[.website], requireUnique: login.applePreview)
+        out[.password] = try copyPassword ? password(in: window, for: login, website: out[.website], selection: login.applePreview ? .favorite : .standard)
             : revealPassword(in: window)
         // Switching to the Codes list moves away from the login, so it comes last.
         if login.hasCode, code.isEmpty { out[.code] = try codeFromList(for: login) }
@@ -167,9 +167,10 @@ class PasswordsApp {
         return out
     }
 
-    func favoritePassword(for login: Login) throws -> String? {
-        let window = try select(login, requireUnique: true)
-        return try password(in: window, for: login, website: field("WebsiteField", in: window), requireUnique: true)
+    func favoritePassword(for login: Login, fromLoadedList: Bool = false) throws -> String? {
+        let selection: Selection = fromLoadedList ? .loadedFavorite : .favorite
+        let window = try select(login, selection: selection)
+        return try password(in: window, for: login, website: field("WebsiteField", in: window), selection: selection)
     }
 
     var canRefreshFavoritesSilently: Bool {
@@ -199,12 +200,12 @@ class PasswordsApp {
     /// Read with Passwords' own Reveal Password, which works while Passwords stays hidden and keeps
     /// the password off the clipboard. A Passwords without it falls back to Copy Password, which
     /// puts the password on the clipboard and only works while Passwords is the active app.
-    private func password(in window: AXUIElement, for login: Login, website: String?, requireUnique: Bool = false) throws -> String? {
+    private func password(in window: AXUIElement, for login: Login, website: String?, selection: Selection) throws -> String? {
         if let password = revealPassword(in: window, selectedList: allList(in: window)), !password.isEmpty { return password }
         // A failed Reveal can clear the selection. Confirm the same login again before copying.
-        let selected = try select(login, requireUnique: requireUnique)
+        let selected = try select(login, selection: selection)
         return try whileActive {
-            if requireUnique {
+            if selection != .standard {
                 guard windows().first == selected, let list = allList(in: selected),
                       let selection = value(list, kAXSelectedRowsAttribute) as? [AXUIElement],
                       selection.count == 1, let row = selection.first, self.login(of: row, at: 0).sameName(as: login),
@@ -661,12 +662,17 @@ class PasswordsApp {
         return false
     }
 
-    /// Selects the login in the All list and waits until the detail pane shows it.
-    private func select(_ login: Login, requireUnique: Bool = false) throws -> AXUIElement {
+    private enum Selection { case standard, favorite, loadedFavorite }
+
+    /// Full sync already loaded the sorted All list and provides a current row index for each favorite.
+    private func select(_ login: Login, selection: Selection = .standard) throws -> AXUIElement {
         prepare()
-        if requireUnique, let window = windows().first, let (list, row) = try favoriteRow(for: login, in: window) {
-            if setSelectedRows([row], in: list), confirmsFavorite(login, row: row, list: list, window: window) { return window }
-            if login.applePreview { throw PasswordsError.notFound }
+        if selection == .favorite {
+            for window in windows() {
+                guard let (list, row) = try favoriteRow(for: login, in: window) else { continue }
+                if setSelectedRows([row], in: list), confirmsFavorite(login, row: row, list: list, window: window) { return window }
+                if login.applePreview { throw PasswordsError.notFound }
+            }
         }
         guard list() != nil else { throw PasswordsError.locked }
         guard clearSearch(), show("AllTile") else { throw PasswordsError.listUnavailable }
@@ -677,11 +683,16 @@ class PasswordsApp {
         }
         guard let found, let list = list() else { throw PasswordsError.notFound }
         var others = sameTitleUsernames(as: login, around: found.index)
-        if requireUnique, others.contains(login.username) {
+        if selection != .standard, others.contains(login.username) {
             throw PasswordsError.ambiguousFavorite
         }
         others.remove(login.username)
         guard setSelectedRows([found.row], in: list) else { throw PasswordsError.notFound }
+        if selection == .loadedFavorite {
+            guard let window = windows().first(where: { allList(in: $0) == list }),
+                  confirmsFavorite(login, row: found.row, list: list, window: window) else { throw PasswordsError.notFound }
+            return window
+        }
         // The list can show an account's display name where the detail pane shows the username,
         // so the username can't be required to match. A pane still showing another login with the
         // same title is turned away by its username, since the title alone would pass it.

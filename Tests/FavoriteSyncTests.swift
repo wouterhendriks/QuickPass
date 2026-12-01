@@ -10,7 +10,12 @@ private final class FilteredAppleWindow: PasswordsApp {
     private let list = AXUIElementCreateApplication(102)
     private let row = AXUIElementCreateApplication(103)
 
-    init(sidebar: Bool, duplicate: Bool = false, detailUsername: String? = nil) {
+    private let precedingWindow: AXUIElement?
+    private var distantRow: AXUIElement?
+    private(set) var readDistantRow = false
+
+    init(sidebar: Bool, duplicate: Bool = false, detailUsername: String? = nil, secondWindow: Bool = false, unfiltered: Bool = false) {
+        precedingWindow = secondWindow ? AXUIElementCreateApplication(104) : nil
         super.init()
         func node(_ role: String, _ extra: [String: Any] = [:]) -> AXUIElement {
             let element = AXUIElementCreateApplication(pid_t(200 + attributes.count))
@@ -21,9 +26,16 @@ private final class FilteredAppleWindow: PasswordsApp {
         let title = node(kAXStaticTextRole, [kAXValueAttribute: target.title])
         let user = node(kAXStaticTextRole, [kAXValueAttribute: target.username])
         attributes[row] = [kAXChildrenAttribute: [title, user]]
-        let rows = duplicate ? [row, node(kAXRowRole, [kAXChildrenAttribute: [title, user]])] : [row]
+        var rows = duplicate ? [row, node(kAXRowRole, [kAXChildrenAttribute: [title, user]])] : [row]
+        if unfiltered {
+            for name in ["Other account", "Unrelated account"] {
+                let label = node(kAXStaticTextRole, [kAXValueAttribute: name])
+                rows.append(node(kAXRowRole, [kAXChildrenAttribute: [label]]))
+            }
+            distantRow = rows.last
+        }
         attributes[list] = [kAXRoleAttribute: kAXOutlineRole, kAXRowsAttribute: rows, kAXSelectedRowsAttribute: [] as [AXUIElement]]
-        let search = node(kAXTextFieldRole, [kAXSubroleAttribute: kAXSearchFieldSubrole, kAXValueAttribute: "Exam"])
+        let search = node(kAXTextFieldRole, [kAXSubroleAttribute: kAXSearchFieldSubrole, kAXValueAttribute: unfiltered ? "" : "Exam"])
         let detailTitle = node(kAXTextFieldRole, [kAXIdentifierAttribute: "TitleField", kAXValueAttribute: target.title])
         let detailUser = node(kAXTextFieldRole, [kAXIdentifierAttribute: "UserNameField", kAXValueAttribute: detailUsername ?? target.username])
         var children = [list, search, detailTitle, detailUser]
@@ -40,9 +52,10 @@ private final class FilteredAppleWindow: PasswordsApp {
 
     override var app: NSRunningApplication? { nil }
     override func prepare() {}
-    override func windows() -> [AXUIElement] { [window] }
+    override func windows() -> [AXUIElement] { [precedingWindow, window].compactMap { $0 } }
     override func value(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
-        attributes[element]?[attribute].map { $0 as CFTypeRef }
+        if element == distantRow && attribute == kAXChildrenAttribute { readDistantRow = true }
+        return attributes[element]?[attribute].map { $0 as CFTypeRef }
     }
     override func setSelectedRows(_ rows: [AXUIElement], in list: AXUIElement) -> Bool {
         guard list == self.list else { return false }
@@ -113,7 +126,7 @@ private final class TestPasswords: PasswordsApp {
         return nil
     }
 
-    override func favoritePassword(for login: Login) throws -> String? {
+    override func favoritePassword(for login: Login, fromLoadedList: Bool = false) throws -> String? {
         try lock.withLock {
             requested.append(login)
             if login == failedFavorite { throw PasswordsError.notFound }
@@ -195,6 +208,20 @@ struct FavoriteSyncTests {
                 throw TestFailure(message: "Identical filtered rows could be starred")
             } catch PasswordsError.ambiguousFavorite {}
         }
+        let second = FilteredAppleWindow(sidebar: false, secondWindow: true)
+        try require(try second.favoritePassword(for: second.target) == "fixture-filtered-password",
+                    "Could not favorite the login selected in the second window")
+        let full = FilteredAppleWindow(sidebar: true, unfiltered: true)
+        var indexed = full.target
+        indexed.index = 0
+        indexed.applePreview = false
+        try require(try full.favoritePassword(for: indexed, fromLoadedList: true) == "fixture-filtered-password" && !full.readDistantRow,
+                    "A known favorite in the full list read unrelated rows")
+        let changedDetail = FilteredAppleWindow(sidebar: true, detailUsername: "unrelated", unfiltered: true)
+        do {
+            _ = try changedDetail.favoritePassword(for: indexed, fromLoadedList: true)
+            throw TestFailure(message: "An indexed lookup accepted the wrong detail pane")
+        } catch PasswordsError.notFound {}
         let stale = FilteredAppleWindow(sidebar: false, detailUsername: "someone-else@example.com")
         do {
             _ = try stale.favoritePassword(for: stale.target)
