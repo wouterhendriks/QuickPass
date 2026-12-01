@@ -136,14 +136,31 @@ impl Passwords {
     }
 
     /// Passwords' own search box filters the list, and setting its text through Accessibility
-    /// doesn't refresh the list. A new window starts unfiltered, so open one and close the filtered
-    /// ones. Opening first matters: closing the last window locks Passwords.
+    /// doesn't refresh the list. Its clear button does, like a click on it. If that fails, a new
+    /// window starts unfiltered: open one and close the filtered ones. Opening first matters:
+    /// closing the last window locks Passwords.
     fn clear_search(&self) -> bool {
         let has_search = |w: &El| search_field(w, 8).and_then(|s| s.string("AXValue")).is_some_and(|v| !v.is_empty());
         let filtered: Vec<El> = self.windows().into_iter().filter(|w| has_search(w)).collect();
         if filtered.is_empty() {
             return true;
         }
+        for window in &filtered {
+            // The field holds a search button and then the clear button.
+            let clear = search_field(window, 8)
+                .map(|field| field.children())
+                .and_then(|buttons| buttons.into_iter().filter(|b| b.role().as_deref() == Some("AXButton")).last());
+            if let Some(clear) = clear {
+                clear.perform("AXPress");
+            }
+        }
+        for _ in 0..40 {
+            if !self.windows().iter().any(|w| has_search(w)) {
+                return true;
+            }
+            ms(25);
+        }
+        crate::diag("clear search: the clear button left a search, opening a new window");
         let count = self.windows().len();
         self.press_menu_item("N", 1);
         for _ in 0..20 {
@@ -301,12 +318,68 @@ impl Passwords {
         if crate::ax::is_trusted() { Ok(()) } else { Err(AppError::NoAccess) }
     }
 
+    /// Waits until a window's detail pane shows this login.
+    fn shows(&self, window: &El, login: &Login) -> bool {
+        window.find("TitleField", 14).and_then(|f| f.string("AXValue")).as_deref() == Some(login.title.as_str())
+            && window.find("UserNameField", 14).and_then(|f| f.string("AXValue")).unwrap_or_default() == login.username
+    }
+
+    /// Selects the login in a window the user left open with a search that already lists it, so
+    /// that window and its search stay as they are. None when no open window lists it.
+    fn select_in_open_window(&self, login: &Login) -> Result<Option<El>, AppError> {
+        for window in self.windows() {
+            let mut outlines = vec![];
+            find_outlines(&window, 9, &mut outlines);
+            if outlines.len() < 2 || !self.is_tile_selected("AllTile", &outlines[0]) {
+                continue;
+            }
+            let query = search_field(&window, 8).and_then(|s| s.string("AXValue")).unwrap_or_default();
+            if !filter_includes(&query, login) {
+                continue;
+            }
+            let list = &outlines[outlines.len() - 1];
+            let mut found = None;
+            for row in list.elements("AXRows") {
+                let current = self.login_of(&row);
+                if current.title.is_empty() {
+                    crate::diag("select: blank row in the open window, using a new window");
+                    return Ok(None);
+                }
+                if &current == login {
+                    if found.is_some() {
+                        return Err(AppError::Ambiguous);
+                    }
+                    found = Some(row);
+                }
+            }
+            let Some(row) = found else { continue };
+            if list.set_selected_rows(std::slice::from_ref(&row)) {
+                for _ in 0..40 {
+                    if self.shows(&window, login) {
+                        crate::diag("select: found in an open window");
+                        return Ok(Some(window));
+                    }
+                    ms(25);
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// Selects the only row with this title and username and waits until the detail pane shows it.
     fn select_unique(&self, login: &Login) -> Result<El, AppError> {
         if self.list().is_none() {
             return Err(AppError::Locked);
         }
-        if !self.clear_search() || !self.show("AllTile") {
+        if let Some(window) = self.select_in_open_window(login)? {
+            return Ok(window);
+        }
+        if !self.clear_search() {
+            crate::diag(&format!("select: clearing the search failed, {} windows", self.windows().len()));
+            return Err(AppError::ListUnavailable);
+        }
+        if !self.show("AllTile") {
+            crate::diag("select: All could not be shown");
             return Err(AppError::ListUnavailable);
         }
         let find = || -> Result<Option<El>, AppError> {
@@ -333,10 +406,7 @@ impl Passwords {
             return Err(AppError::NotFound);
         }
         for _ in 0..40 {
-            if let Some(window) = self.windows().into_iter().find(|w| {
-                w.find("TitleField", 14).and_then(|f| f.string("AXValue")).as_deref() == Some(login.title.as_str())
-                    && w.find("UserNameField", 14).and_then(|f| f.string("AXValue")).unwrap_or_default() == login.username
-            }) {
+            if let Some(window) = self.windows().into_iter().find(|w| self.shows(w, login)) {
                 return Ok(window);
             }
             ms(25);
@@ -424,4 +494,33 @@ fn search_field(element: &El, depth: usize) -> Option<El> {
         }
     }
     None
+}
+
+/// Whether Passwords' own search `query` keeps `login` in its list. Passwords filters on every
+/// word in the title or username, so a covering query also keeps every identical login.
+fn filter_includes(query: &str, login: &Login) -> bool {
+    let (title, username) = (login.title.to_lowercase(), login.username.to_lowercase());
+    query.to_lowercase().split_whitespace().all(|word| title.contains(word) || username.contains(word))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn login() -> Login {
+        Login { title: "Gmail (wouter@webwerf.nl)".into(), username: "wouter@webwerf.nl".into() }
+    }
+
+    #[test]
+    fn an_empty_search_keeps_every_login() {
+        assert!(filter_includes("", &login()));
+    }
+
+    #[test]
+    fn every_word_must_be_in_title_or_username() {
+        assert!(filter_includes("gmail WOU", &login()));
+        assert!(filter_includes("webwerf.nl", &login()));
+        assert!(!filter_includes("gmail lynn", &login()));
+        assert!(!filter_includes("google", &login()));
+    }
 }

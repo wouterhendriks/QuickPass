@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { KeyRound, RefreshCw, Star } from "lucide-react";
 import { api, type Login } from "@/lib/api";
-import { keyOf, results } from "@/lib/search";
+import { highlight, keyOf, results } from "@/lib/search";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
@@ -17,6 +17,12 @@ import {
 } from "@/components/ui/alert-dialog";
 
 type Message = { kind: "status" | "error"; text: string };
+
+function Marked({ text, query }: { text: string; query: string }) {
+  return highlight(text, query).map((part, index) =>
+    part.match ? <strong key={index} className="font-semibold text-foreground">{part.text}</strong> : part.text,
+  );
+}
 
 /** The shortcut panel closes on Esc and after a copy; the app window stays and shows settings. */
 export default function App({ mode = "panel" }: { mode?: "panel" | "window" }) {
@@ -202,8 +208,12 @@ export default function App({ mode = "panel" }: { mode?: "panel" | "window" }) {
                 aria-label={starred ? `Kopieer het wachtwoord van ${login.title}` : login.title}
                 className="flex min-w-0 flex-1 cursor-pointer flex-col items-start rounded-md px-2 py-1.5 text-left hover:bg-muted disabled:cursor-default disabled:hover:bg-transparent"
               >
-                <span className="truncate text-sm font-medium">{login.title}</span>
-                <span className="truncate text-sm text-muted-foreground">{login.username || "Geen gebruikersnaam"}</span>
+                <span className="truncate text-sm font-medium">
+                  <Marked text={login.title} query={query} />
+                </span>
+                <span className="truncate text-sm text-muted-foreground">
+                  {login.username ? <Marked text={login.username} query={query} /> : "Geen gebruikersnaam"}
+                </span>
               </button>
               <Button
                 variant="ghost"

@@ -194,7 +194,9 @@ describe("searching in the panel", () => {
     api.snapshot.mockResolvedValue({ favorites: [], logins: [wehkamp, gmail], accessibility: true, shortcut: "⌃⌥⇧Space", showDockIcon: true });
     render(<App />);
     const search = await screen.findByRole("searchbox");
-    const titles = () => within(screen.getByRole("list")).queryAllByText(/Gmail|Wehkamp/).map((e) => e.textContent);
+    // Titles render in parts once a search marks them in bold, so read each row's first line.
+    const titles = () =>
+      within(screen.getByRole("list")).queryAllByRole("listitem").map((row) => row.querySelector("span")?.textContent);
 
     await user.type(search, "wou");
     expect(titles()).toEqual(["Gmail (wouter@webwerf.nl)", "Wehkamp"]);
@@ -203,5 +205,6 @@ describe("searching in the panel", () => {
     expect(titles()).toEqual(["Gmail (wouter@webwerf.nl)"]);
     expect(search.getAttribute("writingsuggestions")).toBe("false");
     expect(search.getAttribute("spellcheck")).toBe("false");
+    expect(within(screen.getByRole("list")).getAllByText("Gmail")[0].tagName).toBe("STRONG");
   });
 });

@@ -37,7 +37,7 @@ static PANEL_HIDDEN_AT: AtomicU64 = AtomicU64::new(0);
 
 /// Panel decisions only (event names and bundle IDs, never logins), in
 /// ~/Library/Logs/SnelWachtwoord Proef/panel.log, to see why the panel did or didn't come back.
-fn diag(message: &str) {
+pub(crate) fn diag(message: &str) {
     use std::io::Write;
     let Some(home) = std::env::var_os("HOME") else { return };
     let dir = std::path::Path::new(&home).join("Library/Logs/SnelWachtwoord Proef");

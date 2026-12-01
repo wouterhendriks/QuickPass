@@ -1,6 +1,6 @@
 /* pnpm --dir tauri test */
 import { describe, expect, it } from "vitest";
-import { results } from "./search";
+import { highlight, results } from "./search";
 
 const gmail = { title: "Gmail (wouter@webwerf.nl)", username: "wouter@webwerf.nl" };
 const wehkamp = { title: "Wehkamp", username: "wouterhendriks@live.com" };
@@ -29,5 +29,27 @@ describe("search", () => {
 
   it("shows the favorites for an empty search", () => {
     expect(results("   ", logins, [google])).toEqual([google]);
+  });
+});
+
+describe("highlight", () => {
+  it("marks every searched word in the text, like Apple Passwords shows in bold", () => {
+    expect(highlight("Gmail (wouter@webwerf.nl)", "gmail wou")).toEqual([
+      { text: "Gmail", match: true },
+      { text: " (", match: false },
+      { text: "wou", match: true },
+      { text: "ter@webwerf.nl)", match: false },
+    ]);
+  });
+
+  it("keeps the original accents and case", () => {
+    expect(highlight("Café de Paris", "cafe")).toEqual([
+      { text: "Café", match: true },
+      { text: " de Paris", match: false },
+    ]);
+  });
+
+  it("returns the text unmarked without a search", () => {
+    expect(highlight("Google", " ")).toEqual([{ text: "Google", match: false }]);
   });
 });

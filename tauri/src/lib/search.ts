@@ -28,3 +28,32 @@ export function results(query: string, logins: Login[], favorites: Login[]): Log
     .sort((a, b) => a.rank - b.rank || a.index - b.index)
     .map((r) => r.login);
 }
+
+export type Segment = { text: string; match: boolean };
+
+/** Splits `text` into marked and unmarked parts for every searched word, for bold display. */
+export function highlight(text: string, query: string): Segment[] {
+  const words = fold(query).split(/\s+/).filter(Boolean);
+  // Fold character by character, so a match in the folded text maps back to the original.
+  const chars = Array.from(text);
+  const owner: number[] = [];
+  let folded = "";
+  chars.forEach((char, index) => {
+    const part = fold(char);
+    folded += part;
+    for (let i = 0; i < part.length; i++) owner.push(index);
+  });
+  const marked = chars.map(() => false);
+  for (const word of words) {
+    for (let at = folded.indexOf(word); at !== -1; at = folded.indexOf(word, at + 1)) {
+      for (let i = at; i < at + word.length; i++) marked[owner[i]] = true;
+    }
+  }
+  const segments: Segment[] = [];
+  chars.forEach((char, index) => {
+    const last = segments[segments.length - 1];
+    if (last && last.match === marked[index]) last.text += char;
+    else segments.push({ text: char, match: marked[index] });
+  });
+  return segments.length ? segments : [{ text, match: false }];
+}
