@@ -2,6 +2,60 @@
 import AppKit
 import Security
 
+/// A Passwords window with a filtered All list. Only the fixture's AX rows can be selected.
+private final class FilteredAppleWindow: PasswordsApp {
+    let target = Login(title: "Example", username: "test@example.com", index: 42, hasCode: false, applePreview: true)
+    private var attributes: [AXUIElement: [String: Any]] = [:]
+    private let window = AXUIElementCreateApplication(101)
+    private let list = AXUIElementCreateApplication(102)
+    private let row = AXUIElementCreateApplication(103)
+
+    init(sidebar: Bool, duplicate: Bool = false, detailUsername: String? = nil) {
+        super.init()
+        func node(_ role: String, _ extra: [String: Any] = [:]) -> AXUIElement {
+            let element = AXUIElementCreateApplication(pid_t(200 + attributes.count))
+            attributes[element] = extra
+            attributes[element]?[kAXRoleAttribute] = role
+            return element
+        }
+        let title = node(kAXStaticTextRole, [kAXValueAttribute: target.title])
+        let user = node(kAXStaticTextRole, [kAXValueAttribute: target.username])
+        attributes[row] = [kAXChildrenAttribute: [title, user]]
+        let rows = duplicate ? [row, node(kAXRowRole, [kAXChildrenAttribute: [title, user]])] : [row]
+        attributes[list] = [kAXRoleAttribute: kAXOutlineRole, kAXRowsAttribute: rows, kAXSelectedRowsAttribute: [] as [AXUIElement]]
+        let search = node(kAXTextFieldRole, [kAXSubroleAttribute: kAXSearchFieldSubrole, kAXValueAttribute: "Exam"])
+        let detailTitle = node(kAXTextFieldRole, [kAXIdentifierAttribute: "TitleField", kAXValueAttribute: target.title])
+        let detailUser = node(kAXTextFieldRole, [kAXIdentifierAttribute: "UserNameField", kAXValueAttribute: detailUsername ?? target.username])
+        var children = [list, search, detailTitle, detailUser]
+        if sidebar {
+            let button = node(kAXButtonRole, [kAXIdentifierAttribute: "AllTile"])
+            let tile = node(kAXRowRole, [kAXChildrenAttribute: [button], kAXSelectedAttribute: true])
+            children.insert(node(kAXOutlineRole, [kAXChildrenAttribute: [tile]]), at: 0)
+        }
+        let bundle = Bundle(path: "/System/Library/PrivateFrameworks/PasswordManagerUI.framework")
+        let all = bundle?.localizedString(forKey: "All (source navigation title)", value: "All", table: nil) ?? "All"
+        let format = bundle?.localizedString(forKey: "Searching “%@”", value: "Searching “%@”", table: nil) ?? "Searching “%@”"
+        attributes[window] = [kAXTitleAttribute: String(format: format, all), kAXChildrenAttribute: children]
+    }
+
+    override var app: NSRunningApplication? { nil }
+    override func prepare() {}
+    override func windows() -> [AXUIElement] { [window] }
+    override func value(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
+        attributes[element]?[attribute].map { $0 as CFTypeRef }
+    }
+    override func setSelectedRows(_ rows: [AXUIElement], in list: AXUIElement) -> Bool {
+        guard list == self.list else { return false }
+        attributes[list]?[kAXSelectedRowsAttribute] = rows
+        return true
+    }
+    override func revealPassword(in window: AXUIElement, selectedList: AXUIElement?, whileAllowed: () -> Bool) -> String? {
+        guard window == self.window, whileAllowed(), attributes[list]?[kAXSelectedRowsAttribute] as? [AXUIElement] == [row]
+        else { return nil }
+        return "fixture-filtered-password"
+    }
+}
+
 private final class TestPasswords: PasswordsApp {
     static let favorite = Login(title: "Fictional example", username: "test@example.com", index: 1, hasCode: false)
     static let other = Login(title: "Another example", username: "other@example.com", index: 0, hasCode: false)
@@ -131,6 +185,22 @@ struct FavoriteSyncTests {
             try testTransport()
             return
         }
+        for sidebar in [true, false] {
+            let filtered = FilteredAppleWindow(sidebar: sidebar)
+            try require(try filtered.favoritePassword(for: filtered.target) == "fixture-filtered-password",
+                        "A unique login in the filtered All window could not be starred")
+            let ambiguous = FilteredAppleWindow(sidebar: sidebar, duplicate: true)
+            do {
+                _ = try ambiguous.favoritePassword(for: ambiguous.target)
+                throw TestFailure(message: "Identical filtered rows could be starred")
+            } catch PasswordsError.ambiguousFavorite {}
+        }
+        let stale = FilteredAppleWindow(sidebar: false, detailUsername: "someone-else@example.com")
+        do {
+            _ = try stale.favoritePassword(for: stale.target)
+            throw TestFailure(message: "A stale detail pane supplied a favorite password")
+        } catch PasswordsError.notFound {}
+        if CommandLine.arguments.contains("--filtered-apple-window") { return }
         let passwords = TestPasswords()
         let pasteboard = NSPasteboard.withUniqueName()
         pasteboard.clearContents()

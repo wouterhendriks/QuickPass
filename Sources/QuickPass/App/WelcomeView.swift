@@ -62,7 +62,7 @@ struct WelcomeView: View {
     /// Adds QuickPass to the Accessibility list, then opens that page so it's one switch away.
     private func requestAccess() {
         _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): false] as CFDictionary)
-        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+        NSWorkspace.shared.open(PasswordsApp.accessibilitySettingsURL)
     }
 }
 

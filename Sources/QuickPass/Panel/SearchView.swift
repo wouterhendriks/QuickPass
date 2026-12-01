@@ -100,12 +100,18 @@ struct SearchView: View {
 
     @ViewBuilder private var statusLine: some View {
         if let status = model.status {
-            Text(status)
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 18)
-                .padding(.bottom, 12)
+            HStack(spacing: 8) {
+                Text(status)
+                    .foregroundStyle(.secondary)
+                if status == SearchModel.accessibilityMessage {
+                    Link("Open Toegankelijkheid", destination: PasswordsApp.accessibilitySettingsURL)
+                        .accessibilityIdentifier("open-accessibility-settings")
+                }
+            }
+            .font(.system(size: 12))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 18)
+            .padding(.bottom, 12)
         }
     }
 

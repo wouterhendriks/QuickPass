@@ -56,7 +56,7 @@ All shortcuts for opening SnelWachtwoord and copying fields can be changed in Se
 
 ## Building from source
 
-Requires macOS 15 or later, Xcode 26 or later, and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
+Requires macOS 15 or later, Xcode 26 or later, [XcodeGen](https://github.com/yonaskolb/XcodeGen), and an Apple Development signing identity.
 
 ```bash
 git clone https://github.com/wouterhendriks/QuickPass.git

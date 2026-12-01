@@ -5,7 +5,9 @@ Bug reports and pull requests are welcome.
 ## Building
 
 1. Install Xcode 26 or later and XcodeGen: `brew install xcodegen`
-2. Run `./build.sh` to build the ad hoc signed app. macOS may ask you to grant Accessibility access again after rebuilding.
+2. Make sure an Apple Development signing identity is available in your login keychain. Run `./build.sh` to sign the app and its helper. Use the same identity for subsequent local builds so macOS can recognize updates.
+
+If you build with another Apple Developer team, use `./build.sh DEVELOPMENT_TEAM=YOUR_TEAM_ID`.
 
 The Xcode project is generated from `project.yml`. Make project changes there rather than in `SnelWachtwoord.xcodeproj`.
 

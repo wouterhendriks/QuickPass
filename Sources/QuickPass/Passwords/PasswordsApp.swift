@@ -33,6 +33,7 @@ enum PasswordsError: LocalizedError {
 /// Every call blocks while it waits on Passwords, so use one serial background queue.
 class PasswordsApp {
     static let bundleID = "com.apple.Passwords"
+    static let accessibilitySettingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
 
     /// Where QuickPass's search bar is on screen, measured from the top-left, while it's open.
     /// Passwords' window is tucked behind it while QuickPass works in Passwords. Called on the main thread.
@@ -56,7 +57,7 @@ class PasswordsApp {
         return strings[key] ?? fallback
     }
 
-    private var app: NSRunningApplication? {
+    var app: NSRunningApplication? {
         NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleID).first
     }
 
@@ -97,8 +98,7 @@ class PasswordsApp {
             visibleRows = current
         }
         if visibleRows.isEmpty {
-            guard let all = tileButton("AllTile"),
-                  value(all, kAXSelectedAttribute) as? Bool == true else { return nil }
+            guard let sidebar = outlines().first, isTileSelected("AllTile", in: sidebar) else { return nil }
             return []
         }
         var logins = visibleRows.enumerated().map { login(of: $1, at: $0) }
@@ -183,34 +183,14 @@ class PasswordsApp {
         let hidden = { app.isHidden && !app.isActive && !app.isTerminated }
         guard hidden() else { return nil }
         for window in windows() {
-            guard let list = allList(in: window),
-                  let search = searchField(in: window), let query = value(search, kAXValueAttribute) as? String,
-                  query.isEmpty || login.title.localizedCaseInsensitiveContains(query) || login.username.localizedCaseInsensitiveContains(query),
-                  let rows = value(list, kAXRowsAttribute) as? [AXUIElement],
-                  let previous = value(list, kAXSelectedRowsAttribute) as? [AXUIElement] else { continue }
-
-            // In a filtered view, matching the filter by name ensures identical rows cannot be excluded by it.
-            var match: AXUIElement?
-            for row in rows {
-                guard hidden() else { return nil }
-                let current = self.login(of: row, at: 0)
-                guard !current.title.isEmpty else { return nil }
-                if current.sameName(as: login) {
-                    guard match == nil else { return nil }
-                    match = row
-                }
-            }
-            guard let match, hidden(),
-                  AXUIElementSetAttributeValue(list, kAXSelectedRowsAttribute as CFString, [match] as CFArray) == .success else { continue }
-            defer { if hidden() { AXUIElementSetAttributeValue(list, kAXSelectedRowsAttribute as CFString, previous as CFArray) } }
-            for _ in 0..<16 {
-                guard hidden() else { return nil }
-                if (value(list, kAXSelectedRowsAttribute) as? [AXUIElement]) == [match],
-                   field("TitleField", in: window) == login.title,
-                   (field("UserNameField", in: window) ?? "") == login.username {
-                    return revealPassword(in: window, selectedList: list, whileAllowed: hidden)
-                }
-                usleep(25_000)
+            let candidate: (AXUIElement, AXUIElement)?
+            do { candidate = try favoriteRow(for: login, in: window, whileAllowed: hidden) }
+            catch { return nil }
+            guard let (list, match) = candidate, let previous = value(list, kAXSelectedRowsAttribute) as? [AXUIElement] else { continue }
+            guard hidden(), setSelectedRows([match], in: list) else { continue }
+            defer { if hidden() { setSelectedRows(previous, in: list) } }
+            if confirmsFavorite(login, row: match, list: list, window: window, whileAllowed: hidden) {
+                return revealPassword(in: window, selectedList: list, whileAllowed: hidden)
             }
         }
         return nil
@@ -220,12 +200,13 @@ class PasswordsApp {
     /// the password off the clipboard. A Passwords without it falls back to Copy Password, which
     /// puts the password on the clipboard and only works while Passwords is the active app.
     private func password(in window: AXUIElement, for login: Login, website: String?, requireUnique: Bool = false) throws -> String? {
-        if let password = revealPassword(in: window), !password.isEmpty { return password }
+        if let password = revealPassword(in: window, selectedList: allList(in: window)), !password.isEmpty { return password }
         // A failed Reveal can clear the selection. Confirm the same login again before copying.
         let selected = try select(login, requireUnique: requireUnique)
         return try whileActive {
             if requireUnique {
-                guard let list = list(), let selection = value(list, kAXSelectedRowsAttribute) as? [AXUIElement],
+                guard windows().first == selected, let list = allList(in: selected),
+                      let selection = value(list, kAXSelectedRowsAttribute) as? [AXUIElement],
                       selection.count == 1, let row = selection.first, self.login(of: row, at: 0).sameName(as: login),
                       field("TitleField", in: selected) == login.title else { throw PasswordsError.notFound }
             }
@@ -241,14 +222,14 @@ class PasswordsApp {
 
     /// Shows the password in the detail pane and reads it. It stays shown until the selection
     /// changes, and running Reveal again doesn't hide it, so the selection is cleared afterwards.
-    private func revealPassword(in window: AXUIElement, selectedList: AXUIElement? = nil,
-                                whileAllowed: () -> Bool = { true }) -> String? {
+    func revealPassword(in window: AXUIElement, selectedList: AXUIElement? = nil,
+                        whileAllowed: () -> Bool = { true }) -> String? {
         guard whileAllowed(), let field = formElement("PasswordField", in: window),
               let masked = value(field, kAXValueAttribute) as? String,
               let reveal = actionNames(field).first(where: { $0.hasPrefix("Name:\(Self.revealPasswordLabel)") }),
               whileAllowed() else { return nil }
         AXUIElementPerformAction(field, reveal as CFString)
-        defer { if let list = selectedList ?? list() { AXUIElementSetAttributeValue(list, kAXSelectedRowsAttribute as CFString, [] as CFArray) } }
+        defer { if let list = selectedList ?? list() { setSelectedRows([], in: list) } }
         for _ in 0..<40 {
             guard whileAllowed() else { return nil }
             if let shown = formElement("PasswordField", in: window).flatMap({ value($0, kAXValueAttribute) as? String }),
@@ -509,7 +490,7 @@ class PasswordsApp {
     // MARK: - Passwords app state
 
     /// Launches Passwords hidden if needed and makes sure it has a window to read.
-    private func prepare() {
+    func prepare() {
         if app == nil, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Self.bundleID) {
             let config = NSWorkspace.OpenConfiguration()
             config.activates = false
@@ -525,7 +506,7 @@ class PasswordsApp {
         }
     }
 
-    private func windows() -> [AXUIElement] {
+    func windows() -> [AXUIElement] {
         guard let app else { return [] }
         return value(AXUIElementCreateApplication(app.processIdentifier), kAXWindowsAttribute) as? [AXUIElement] ?? []
     }
@@ -553,8 +534,8 @@ class PasswordsApp {
         var outlines: [AXUIElement] = []
         findOutlines(in: window, depth: 0, into: &outlines)
         guard let list = outlines.last else { return nil }
-        if let all = outlines.first.flatMap({ element(in: $0, identifier: "AllTile") }) {
-            return value(all, kAXSelectedAttribute) as? Bool == true ? list : nil
+        if outlines.count >= 2, let sidebar = outlines.first {
+            return isTileSelected("AllTile", in: sidebar) ? list : nil
         }
         let allTitle = Self.appleString("All (source navigation title)", fallback: "All")
         let searchingAll = String(format: Self.appleString("Searching “%@”", fallback: "Searching “%@”"), allTitle)
@@ -621,17 +602,27 @@ class PasswordsApp {
         outlines().first.flatMap { element(in: $0, identifier: tile) }
     }
 
+    private func isTileSelected(_ tile: String, in sidebar: AXUIElement) -> Bool {
+        guard let button = element(in: sidebar, identifier: tile) else { return false }
+        if value(button, kAXSelectedAttribute) as? Bool == true { return true }
+        // Some layouts put AXSelected on the enclosing sidebar row.
+        let rows = value(sidebar, kAXRowsAttribute) as? [AXUIElement] ?? children(sidebar)
+        return rows.contains { row in
+            role(row) == kAXRowRole && value(row, kAXSelectedAttribute) as? Bool == true
+                && element(in: row, identifier: tile) == button
+        }
+    }
+
     /// An AX press can succeed while the previous list is still visible.
     @discardableResult
     private func show(_ tile: String) -> Bool {
         guard let button = tileButton(tile) else { return false }
-        if value(button, kAXSelectedAttribute) as? Bool == true { return true }
+        if let sidebar = outlines().first, isTileSelected(tile, in: sidebar) { return true }
         func titles() -> [String] { windows().compactMap { value($0, kAXTitleAttribute) as? String } }
         let before = titles()
         guard AXUIElementPerformAction(button, kAXPressAction as CFString) == .success else { return false }
         for _ in 0..<40 {
-            if titles() != before, let selected = tileButton(tile),
-               value(selected, kAXSelectedAttribute) as? Bool == true { return true }
+            if titles() != before, let sidebar = outlines().first, isTileSelected(tile, in: sidebar) { return true }
             usleep(10_000)
         }
         return false
@@ -639,9 +630,44 @@ class PasswordsApp {
 
     // MARK: - Finding a login
 
+    private func favoriteRow(for login: Login, in window: AXUIElement, whileAllowed: () -> Bool = { true }) throws -> (AXUIElement, AXUIElement)? {
+        guard login.copy == 0, whileAllowed(), let list = allList(in: window),
+              let search = searchField(in: window), let query = value(search, kAXValueAttribute) as? String,
+              query.isEmpty || login.title.localizedCaseInsensitiveContains(query) || login.username.localizedCaseInsensitiveContains(query),
+              let rows = value(list, kAXRowsAttribute) as? [AXUIElement] else { return nil }
+        // A filter matching the title or username includes every identical login.
+        var match: AXUIElement?
+        for row in rows {
+            guard whileAllowed() else { return nil }
+            let current = self.login(of: row, at: 0)
+            guard !current.title.isEmpty else { return nil }
+            if current.sameName(as: login) {
+                guard match == nil else { throw PasswordsError.ambiguousFavorite }
+                match = row
+            }
+        }
+        return match.map { (list, $0) }
+    }
+
+    private func confirmsFavorite(_ login: Login, row: AXUIElement, list: AXUIElement, window: AXUIElement,
+                                  whileAllowed: () -> Bool = { true }) -> Bool {
+        for _ in 0..<16 {
+            guard whileAllowed() else { return false }
+            if (value(list, kAXSelectedRowsAttribute) as? [AXUIElement]) == [row],
+               field("TitleField", in: window) == login.title,
+               (field("UserNameField", in: window) ?? "") == login.username { return true }
+            usleep(25_000)
+        }
+        return false
+    }
+
     /// Selects the login in the All list and waits until the detail pane shows it.
     private func select(_ login: Login, requireUnique: Bool = false) throws -> AXUIElement {
         prepare()
+        if requireUnique, let window = windows().first, let (list, row) = try favoriteRow(for: login, in: window) {
+            if setSelectedRows([row], in: list), confirmsFavorite(login, row: row, list: list, window: window) { return window }
+            if login.applePreview { throw PasswordsError.notFound }
+        }
         guard list() != nil else { throw PasswordsError.locked }
         guard clearSearch(), show("AllTile") else { throw PasswordsError.listUnavailable }
         var found = find(login)
@@ -655,7 +681,7 @@ class PasswordsApp {
             throw PasswordsError.ambiguousFavorite
         }
         others.remove(login.username)
-        AXUIElementSetAttributeValue(list, kAXSelectedRowsAttribute as CFString, [found.row] as CFArray)
+        guard setSelectedRows([found.row], in: list) else { throw PasswordsError.notFound }
         // The list can show an account's display name where the detail pane shows the username,
         // so the username can't be required to match. A pane still showing another login with the
         // same title is turned away by its username, since the title alone would pass it.
@@ -929,7 +955,12 @@ class PasswordsApp {
 
     // MARK: - Accessibility helpers
 
-    private func value(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
+    @discardableResult
+    func setSelectedRows(_ rows: [AXUIElement], in list: AXUIElement) -> Bool {
+        AXUIElementSetAttributeValue(list, kAXSelectedRowsAttribute as CFString, rows as CFArray) == .success
+    }
+
+    func value(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
         var v: CFTypeRef?
         return AXUIElementCopyAttributeValue(element, attribute as CFString, &v) == .success ? v : nil
     }

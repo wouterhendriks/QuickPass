@@ -36,10 +36,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// Until this moment, losing focus means macOS is late handing it back after Passwords hid,
     /// not that the user clicked away.
     private var reclaimFocusUntil = Date.distantPast
-    /// The last click in another app, which always means the user is moving on.
+    /// An intentional dismissal cancels a pending return from Passwords.
     private var lastClickAway = Date.distantPast
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
+    init(model: SearchModel? = nil) {
+        super.init()
+        if let model { self.model = model }
+    }
+
+    func setUpSearchPanel() {
         panel = SearchPanel(rootView: SearchView(model: model, preferences: preferences,
                                                  activate: { [unowned self] item in activate(item) },
                                                  synchronize: { [unowned self] in synchronizeFromPanel() },
@@ -53,12 +58,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             hidePanelOncePasswordsInFront()
         }
         model.passwordsHidingSpot = { [weak self] in self?.searchCardFrame() }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        setUpSearchPanel()
         NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] event in
             guard let self else { return event }
             return handle(event)
         }
-        NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            self?.lastClickAway = Date()
+        NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            guard let self else { return }
+            if model.usingPasswords {
+                let pid = pid_t(truncatingIfNeeded: event.cgEvent?.getIntegerValueField(.eventTargetUnixProcessID) ?? 0)
+                let target = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+                // A click in Passwords or its authentication prompt belongs to the current action.
+                if target == PasswordsApp.bundleID || target == "com.apple.LocalAuthentication.UIAgent" || target == "com.apple.SecurityAgent" { return }
+            }
+            lastClickAway = Date()
+            reclaimFocusUntil = .distantPast
         }
         DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
             self?.lockNow()
@@ -119,7 +136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             guard panel.isVisible, !panel.isKeyWindow, NSApp.modalWindow == nil,
                   !model.usingPasswords, !model.usingOnePassword, !model.authenticatingFavorite,
                   NSWorkspace.shared.frontmostApplication?.bundleIdentifier != PasswordsApp.bundleID else { return }
-            if Date() < reclaimFocusUntil, !clickedAway(since: Date().addingTimeInterval(-1)) { show() } else { close(restoringFocus: false) }
+            if Date() < reclaimFocusUntil { show() } else { close(restoringFocus: false) }
         }
     }
 
@@ -262,11 +279,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
     }
 
-    private func toggleFavorite(_ login: Login) {
+    func toggleFavorite(_ login: Login) {
+        guard !model.busy else { return }
+        if model.favorites.contains(login) {
+            let alert = NSAlert()
+            let name = model.favoriteName(for: login) ?? login.title
+            let source = login.source == .apple ? "Wachtwoorden" : "1Password"
+            alert.messageText = "“\(name)” uit favorieten verwijderen?"
+            alert.informativeText = "De lokale wachtwoordkopie wordt verwijderd. De inloggegevens blijven bewaard in \(source)."
+            alert.addButton(withTitle: "Annuleer").keyEquivalent = "\u{1b}"
+            alert.addButton(withTitle: "Verwijder uit favorieten").hasDestructiveAction = true
+            NSApp.activate(ignoringOtherApps: true)
+            let response = alert.runModal()
+            if panel.isVisible { panel.makeKeyAndOrderFront(nil) }
+            guard response == .alertSecondButtonReturn, model.favorites.contains(login) else { return }
+        }
         let started = Date()
         model.toggleFavorite(login) { [weak self] in
-            guard let self, !self.panel.isKeyWindow else { return }
-            self.returnToPanel(since: started)
+            self?.returnToPanel(since: started)
         }
     }
 
@@ -306,6 +336,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// shortcut) makes AppKit beep, because the key window it was routing to is gone. So hide it
     /// on the next turn of the run loop, once that keypress is done.
     private func close(restoringFocus: Bool, then: (() -> Void)? = nil) {
+        lastClickAway = Date()
+        reclaimFocusUntil = .distantPast
         DispatchQueue.main.async { [self] in
             panel.orderOut(nil)
             model.didClose()
@@ -357,6 +389,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// front. Closing QuickPass's only window earlier makes macOS activate the next app in line,
     /// which takes focus from Passwords and cancels Touch ID.
     private func hidePanelOncePasswordsInFront(attempt: Int = 0) {
+        guard model.usingPasswords, panel.isVisible else { return }
         let inFront = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == PasswordsApp.bundleID
         if inFront || attempt >= 40 { panel.orderOut(nil); return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.hidePanelOncePasswordsInFront(attempt: attempt + 1) }
@@ -365,9 +398,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// After Passwords was in front (Touch ID or a password copy), takes focus back once it has
     /// stepped aside.
     private func returnToPanel(attempt: Int = 0, since start: Date = Date()) {
-        if attempt == 0 { expectFocusHandback() }
         // A click elsewhere means the user has moved on, so don't pull the panel back.
         guard !clickedAway(since: start) else { return }
+        if attempt == 0 { expectFocusHandback() }
         let passwordsInFront = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == PasswordsApp.bundleID
         if !passwordsInFront { show() }
         guard attempt < 40, passwordsInFront || !panel.isKeyWindow else { return }

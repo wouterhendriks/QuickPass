@@ -30,6 +30,7 @@ final class SearchModel: ObservableObject {
     @Published private(set) var openedFromMenuBar = false
     @Published private(set) var copied: [Login: Set<Field>] = [:]
     @Published var status: String?
+    static let accessibilityMessage = "SnelWachtwoord heeft toegang nodig om Apple Wachtwoorden te lezen."
     @Published private(set) var busy = false
     @Published private(set) var onePasswordAccount: String?
     private(set) var usingOnePassword = false
@@ -172,9 +173,9 @@ final class SearchModel: ObservableObject {
                 passwords.removeValue(forKey: login)
                 try store.replace(with: passwords)
             }) { succeeded in
-                guard succeeded else { return }
-                self.favorites.remove(login)
+                guard succeeded, let removed = self.favorites.remove(login) else { return }
                 self.saveFavorites()
+                self.status = "“\(removed.favoriteName ?? removed.title)” is uit je favorieten verwijderd."
             }
         } else if canFavorite(login) {
             if login.source == .apple {
@@ -700,7 +701,10 @@ final class SearchModel: ObservableObject {
                 switch result {
                 case .success where searchOnly: break
                 case .success where login != nil:
-                    if let login, self.favorites.insert(login).inserted { self.saveFavorites() }
+                    if let login, self.favorites.insert(login).inserted {
+                        self.saveFavorites()
+                        self.status = "“\(login.title)” is toegevoegd aan je favorieten."
+                    }
                 case .success where pinned.isEmpty:
                     self.status = "Kies met de ster je favorieten en synchroniseer opnieuw."
                 case .success(let result) where result.count == pinned.count:
@@ -1185,7 +1189,7 @@ final class SearchModel: ObservableObject {
 
     private func requirePasswordsAccess() -> Bool {
         guard hasPasswordsAccess else {
-            fail("Geef SnelWachtwoord toegang via Toegankelijkheid in Systeeminstellingen.")
+            fail(Self.accessibilityMessage)
             return false
         }
         return true
