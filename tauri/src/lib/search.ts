@@ -2,18 +2,25 @@ import type { Login } from "./api";
 
 export const keyOf = (login: Login) => `${login.title}\u001f${login.username}`;
 
-/** An empty search shows the favorites. Otherwise title prefixes first, then titles, then usernames. */
+/** Lowercase without accents, so "cafe" finds "Café". */
+const fold = (text: string) => text.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
+
+/**
+ * An empty search shows the favorites. Otherwise every word has to occur in the title or the
+ * username, like Apple Passwords. Titles starting with the first word come first, then logins
+ * whose title holds every word, then the rest.
+ */
 export function results(query: string, logins: Login[], favorites: Login[]): Login[] {
-  const q = query.trim().toLowerCase();
-  if (!q) return favorites;
+  const words = fold(query).split(/\s+/).filter(Boolean);
+  if (words.length === 0) return favorites;
   const known = new Set(logins.map(keyOf));
   const all = [...logins, ...favorites.filter((f) => !known.has(keyOf(f)))];
   const rank = (login: Login) => {
-    const title = login.title.toLowerCase();
-    if (title.startsWith(q)) return 0;
-    if (title.includes(q)) return 1;
-    if (login.username.toLowerCase().includes(q)) return 2;
-    return -1;
+    const title = fold(login.title);
+    const username = fold(login.username);
+    if (!words.every((word) => title.includes(word) || username.includes(word))) return -1;
+    if (title.startsWith(words[0])) return 0;
+    return words.every((word) => title.includes(word)) ? 1 : 2;
   };
   return all
     .map((login, index) => ({ login, index, rank: rank(login) }))

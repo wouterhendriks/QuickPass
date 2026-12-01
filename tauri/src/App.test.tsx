@@ -185,3 +185,23 @@ describe("copying the username", () => {
     expect(await screen.findByText("Gebruikersnaam van “Testlogin” gekopieerd.")).toBeTruthy();
   });
 });
+
+describe("searching in the panel", () => {
+  it("narrows the results with every word typed and widens them again", async () => {
+    const user = userEvent.setup();
+    const gmail = { title: "Gmail (wouter@webwerf.nl)", username: "wouter@webwerf.nl" };
+    const wehkamp = { title: "Wehkamp", username: "wouterhendriks@live.com" };
+    api.snapshot.mockResolvedValue({ favorites: [], logins: [wehkamp, gmail], accessibility: true, shortcut: "⌃⌥⇧Space", showDockIcon: true });
+    render(<App />);
+    const search = await screen.findByRole("searchbox");
+    const titles = () => within(screen.getByRole("list")).queryAllByText(/Gmail|Wehkamp/).map((e) => e.textContent);
+
+    await user.type(search, "wou");
+    expect(titles()).toEqual(["Gmail (wouter@webwerf.nl)", "Wehkamp"]);
+    await user.clear(search);
+    await user.type(search, "gmail wou");
+    expect(titles()).toEqual(["Gmail (wouter@webwerf.nl)"]);
+    expect(search.getAttribute("writingsuggestions")).toBe("false");
+    expect(search.getAttribute("spellcheck")).toBe("false");
+  });
+});

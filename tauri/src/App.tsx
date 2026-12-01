@@ -154,6 +154,10 @@ export default function App({ mode = "panel" }: { mode?: "panel" | "window" }) {
           spellCheck={false}
           autoCorrect="off"
           autoCapitalize="off"
+          autoComplete="off"
+          // macOS inline predictions (the grey completion) type into a pending composition, which
+          // left the results behind the field. React has no prop for the attribute yet.
+          {...{ writingsuggestions: "false" }}
           aria-label="Zoeken"
           placeholder="Zoek een login"
           value={query}
@@ -161,6 +165,7 @@ export default function App({ mode = "panel" }: { mode?: "panel" | "window" }) {
             setQuery(event.target.value);
             setSelection(0);
           }}
+          onCompositionEnd={(event) => setQuery(event.currentTarget.value)}
           className="min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-muted-foreground"
         />
       </div>
