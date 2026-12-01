@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
-use tauri::tray::TrayIconBuilder;
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
@@ -32,6 +32,8 @@ static PREVIOUS_APP: AtomicI32 = AtomicI32::new(0);
 static ACTION_STARTED: AtomicU64 = AtomicU64::new(0);
 /// Whether the running action started in the app window rather than the shortcut panel.
 static ACTION_FROM_MAIN: AtomicBool = AtomicBool::new(false);
+/// When the panel last hid, so a click on the menu bar icon that first blurred the panel doesn't reopen it.
+static PANEL_HIDDEN_AT: AtomicU64 = AtomicU64::new(0);
 
 /// Panel decisions only (event names and bundle IDs, never logins), in
 /// ~/Library/Logs/SnelWachtwoord Proef/panel.log, to see why the panel did or didn't come back.
@@ -129,6 +131,11 @@ fn return_after_action(app: &AppHandle, started: u64) {
 }
 
 fn show_panel(app: &AppHandle) {
+    show_panel_at(app, None)
+}
+
+/// Shows the panel centered, or with its top centered on `anchor` (below the menu bar icon).
+fn show_panel_at(app: &AppHandle, anchor: Option<tauri::PhysicalPosition<f64>>) {
     let Some(window) = panel(app) else { return };
     diag("show");
     if !window.is_visible().unwrap_or(false) {
@@ -136,7 +143,14 @@ fn show_panel(app: &AppHandle) {
         if let Some(pid) = mac::frontmost_pid().filter(|&pid| pid != own) {
             PREVIOUS_APP.store(pid, Ordering::SeqCst);
         }
-        let _ = window.center();
+        match (anchor, window.outer_size()) {
+            (Some(at), Ok(size)) => {
+                let _ = window.set_position(tauri::PhysicalPosition::new(at.x - size.width as f64 / 2.0, at.y));
+            }
+            _ => {
+                let _ = window.center();
+            }
+        }
         let _ = app.emit("panel-opened", ());
     }
     mac::activate_self();
@@ -148,6 +162,7 @@ fn show_panel(app: &AppHandle) {
 fn hide_panel(app: &AppHandle, restore_focus: bool) {
     let Some(window) = panel(app) else { return };
     diag(&format!("hide, restore focus {restore_focus}"));
+    PANEL_HIDDEN_AT.store(now_ms(), Ordering::SeqCst);
     let _ = window.hide();
     let previous = PREVIOUS_APP.swap(0, Ordering::SeqCst);
     if restore_focus && previous > 0 {
@@ -392,17 +407,35 @@ pub fn run() {
                 Code::Space,
             ))?;
 
-            let main = MenuItemBuilder::with_id("main", "Open SnelWachtwoord Proef").build(app)?;
-            let open = MenuItemBuilder::with_id("open", format!("Open paneel ({SHORTCUT_LABEL})")).build(app)?;
+            let main = MenuItemBuilder::with_id("main", "Open SnelWachtwoord Proef…").build(app)?;
             let quit = MenuItemBuilder::with_id("quit", "Stop SnelWachtwoord Proef").build(app)?;
-            let menu = MenuBuilder::new(app).items(&[&main, &open]).separator().items(&[&quit]).build()?;
+            let menu = MenuBuilder::new(app).items(&[&main]).separator().items(&[&quit]).build()?;
             TrayIconBuilder::with_id("tray")
                 .icon_templated(tauri::include_image!("icons/tray.png"))
                 .tooltip("SnelWachtwoord Proef")
+                // Left click opens the panel below the icon; right click shows the menu.
                 .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_tray_icon_event(|tray, event| {
+                    let TrayIconEvent::Click { rect, button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event
+                    else {
+                        return;
+                    };
+                    let app = tray.app_handle();
+                    let Some(window) = panel(app) else { return };
+                    if window.is_visible().unwrap_or(false) {
+                        return hide_panel(app, true);
+                    }
+                    if now_ms() < PANEL_HIDDEN_AT.load(Ordering::SeqCst) + 300 {
+                        return;
+                    }
+                    let scale = window.scale_factor().unwrap_or(1.0);
+                    let position = rect.position.to_physical::<f64>(scale);
+                    let size = rect.size.to_physical::<f64>(scale);
+                    show_panel_at(app, Some(tauri::PhysicalPosition::new(position.x + size.width / 2.0, position.y + size.height + 4.0)));
+                })
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "main" => show_main(app),
-                    "open" => show_panel(app),
                     "quit" => app.exit(0),
                     _ => {}
                 })

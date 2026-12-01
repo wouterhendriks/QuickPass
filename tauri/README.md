@@ -15,7 +15,7 @@ tauri/scripts/install.sh                                 # Signed build, install
 
 ## What it does
 
-1. Press ⌃⌥⇧Space in any app. The panel shows your favorites. The app window (Dock icon, ⌘Tab, or **Open SnelWachtwoord Proef** in the menu bar) offers the same search and favorites and stays open; closing it keeps the app in the menu bar. **Toon Dock-icoon** in the window turns the Dock icon off or on (on by default).
+1. Press ⌃⌥⇧Space in any app, or click the menu bar icon, and the panel shows your favorites. Right-click the menu bar icon for the app window and Stop. The app window (Dock icon, ⌘Tab, or **Open SnelWachtwoord Proef…** in the menu bar icon's right-click menu) offers the same search and favorites and stays open; closing it keeps the app in the menu bar. **Toon Dock-icoon** in the window turns the Dock icon off or on (on by default).
 2. **Ververs Apple-zoeklijst** reads titles and usernames from Apple Passwords (it may ask for Touch ID). Typing only searches that saved list and leaves Passwords alone.
 3. Click the star next to a login. The app reads that one login's password through Passwords' own Reveal Password, saves it in the login Keychain, and only then fills the star and shows a confirmation. The panel comes back with the same search unless you clicked another app meanwhile.
 4. Click a favorite to copy its password from the local copy, with Passwords closed. The first copy after starting, locking the screen or sleeping asks for Touch ID or your login password. The clipboard stays on this Mac, is marked concealed, and is cleared after 60 seconds. Right-click a favorite to copy its username instead (no authentication, not cleared).
