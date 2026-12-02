@@ -13,8 +13,8 @@ const fold = (text: string) => text.normalize("NFD").replace(/\p{Diacritic}/gu, 
 export function results(query: string, logins: Login[], favorites: Login[]): Login[] {
   const words = fold(query).split(/\s+/).filter(Boolean);
   if (words.length === 0) return favorites;
-  const known = new Set(logins.map(keyOf));
-  const all = [...logins, ...favorites.filter((f) => !known.has(keyOf(f)))];
+  // Passwords can hold the same title and username twice; one row each keeps list keys unique.
+  const all = [...new Map([...favorites, ...logins].map((login) => [keyOf(login), login])).values()];
   const rank = (login: Login) => {
     const title = fold(login.title);
     const username = fold(login.username);

@@ -27,6 +27,10 @@ describe("search", () => {
     expect(results("  CAFE   paris ", logins, [])).toEqual([cafe]);
   });
 
+  it("shows a login that Passwords holds twice only once, so every row has its own key", () => {
+    expect(results("wehk", [wehkamp, { ...wehkamp }, gmail], [{ ...wehkamp }])).toEqual([wehkamp]);
+  });
+
   it("shows the favorites for an empty search", () => {
     expect(results("   ", logins, [google])).toEqual([google]);
   });
