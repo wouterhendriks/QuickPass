@@ -219,7 +219,8 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, AppError> 
 #[tauri::command]
 fn snapshot(state: State<SharedState>) -> Snapshot {
     Snapshot {
-        favorites: state.favorites.list(),
+        // Shown empty when unreadable; adding and removing then fail instead of overwriting it.
+        favorites: state.favorites.list().unwrap_or_default(),
         logins: state.search_list.load_logins(),
         accessibility: ax::is_trusted(),
         shortcut: SHORTCUT_LABEL,

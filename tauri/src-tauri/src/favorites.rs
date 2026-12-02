@@ -73,7 +73,8 @@ pub trait Secrets {
 
 /// The starred logins, without passwords.
 pub trait Pins {
-    fn load(&self) -> Vec<Login>;
+    /// An unreadable list is an error, never an empty one: the next save would overwrite it.
+    fn load(&self) -> Result<Vec<Login>, AppError>;
     fn save(&self, pins: &[Login]) -> Result<(), AppError>;
 }
 
@@ -87,7 +88,7 @@ impl<S: Secrets, P: Pins> Favorites<S, P> {
         Self { secrets, pins }
     }
 
-    pub fn list(&self) -> Vec<Login> {
+    pub fn list(&self) -> Result<Vec<Login>, AppError> {
         self.pins.load()
     }
 
@@ -101,7 +102,7 @@ impl<S: Secrets, P: Pins> Favorites<S, P> {
         let mut passwords = self.secrets.read()?;
         passwords.insert(login.key(), password);
         self.secrets.write(&passwords)?;
-        let mut pins = self.pins.load();
+        let mut pins = self.pins.load()?;
         if !pins.contains(login) {
             pins.push(login.clone());
             pins.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
@@ -116,7 +117,7 @@ impl<S: Secrets, P: Pins> Favorites<S, P> {
         if passwords.remove(&login.key()).is_some() {
             self.secrets.write(&passwords)?;
         }
-        let mut pins = self.pins.load();
+        let mut pins = self.pins.load()?;
         pins.retain(|pin| pin != login);
         self.pins.save(&pins)?;
         Ok(pins)
@@ -124,7 +125,7 @@ impl<S: Secrets, P: Pins> Favorites<S, P> {
 
     /// The local copy only, so copying works with the source app closed.
     pub fn password(&self, login: &Login) -> Result<String, AppError> {
-        if !self.pins.load().contains(login) {
+        if !self.pins.load()?.contains(login) {
             return Err(AppError::NotFavorite);
         }
         self.secrets.read()?.remove(&login.key()).ok_or(AppError::NoLocalCopy)
@@ -157,8 +158,8 @@ mod tests {
     #[derive(Default)]
     struct MemoryPins(RefCell<Vec<Login>>);
     impl Pins for &MemoryPins {
-        fn load(&self) -> Vec<Login> {
-            self.0.borrow().clone()
+        fn load(&self) -> Result<Vec<Login>, AppError> {
+            Ok(self.0.borrow().clone())
         }
         fn save(&self, pins: &[Login]) -> Result<(), AppError> {
             *self.0.borrow_mut() = pins.to_vec();
@@ -192,7 +193,7 @@ mod tests {
         secrets.fail_write.set(true);
         let favorites = Favorites::new(&secrets, &pins);
         assert!(favorites.add(&login(), &FakeSource(Ok("fictief-1".into()))).is_err());
-        assert!(favorites.list().is_empty());
+        assert!(favorites.list().unwrap().is_empty());
     }
 
     #[test]
@@ -203,7 +204,7 @@ mod tests {
         assert_eq!(favorites.add(&login(), &FakeSource(Err(AppError::UnlockFailed))), Err(AppError::UnlockFailed));
         assert_eq!(favorites.add(&login(), &FakeSource(Ok(String::new()))), Err(AppError::ReadFailed));
         assert_eq!(favorites.password(&login()).unwrap(), "oud");
-        assert_eq!(favorites.list(), vec![login()]);
+        assert_eq!(favorites.list().unwrap(), vec![login()]);
     }
 
     #[test]

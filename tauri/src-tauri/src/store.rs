@@ -54,11 +54,31 @@ impl JsonFile {
 }
 
 impl Pins for JsonFile {
-    fn load(&self) -> Vec<Login> {
-        self.load_logins()
+    fn load(&self) -> Result<Vec<Login>, AppError> {
+        match std::fs::read(&self.0) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(AppError::Store(e.to_string())),
+            Ok(data) => serde_json::from_slice(&data).map_err(|e| AppError::Store(e.to_string())),
+        }
     }
 
     fn save(&self, pins: &[Login]) -> Result<(), AppError> {
         self.save_logins(pins)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unreadable_favorites_refuse_to_load_instead_of_reading_as_empty() {
+        let dir = std::env::temp_dir().join(format!("snelwachtwoord-pins-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = JsonFile(dir.join("favorites.json"));
+        assert_eq!(file.load().unwrap(), Vec::<Login>::new(), "a missing file is an empty list");
+        std::fs::write(&file.0, b"{ not json").unwrap();
+        assert!(file.load().is_err(), "a damaged file must not read as empty, or the next star overwrites it");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
