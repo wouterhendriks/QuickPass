@@ -108,12 +108,11 @@ fn dock_policy(show: bool) -> tauri::ActivationPolicy {
     if show { tauri::ActivationPolicy::Regular } else { tauri::ActivationPolicy::Accessory }
 }
 
-/// Remembers where an action that may go through Passwords or Touch ID started.
-fn start_action(window: &WebviewWindow) -> u64 {
-    let started = now_ms();
+/// Remembers where an action that may go through Passwords or Touch ID started. Call it only
+/// after `BusyGuard::start`, so an action refused as busy leaves the running one's state alone.
+fn start_action(started: u64, from_main: bool) {
     ACTION_STARTED.store(started, Ordering::SeqCst);
-    ACTION_FROM_MAIN.store(window.label() == "main", Ordering::SeqCst);
-    started
+    ACTION_FROM_MAIN.store(from_main, Ordering::SeqCst);
 }
 
 /// Brings back the window the action started from, unless the user clicked another app meanwhile.
@@ -139,7 +138,9 @@ fn show_panel_at(app: &AppHandle, anchor: Option<tauri::PhysicalPosition<f64>>) 
     diag("show");
     if !window.is_visible().unwrap_or(false) {
         let own = std::process::id() as i32;
-        if let Some(pid) = mac::frontmost_pid().filter(|&pid| pid != own) {
+        // Passwords or Touch ID in front means the panel returns from an action: keep the app from before it.
+        let part_of_action = |pid| mac::bundle_id_of(pid).is_some_and(|id| PART_OF_ACTION.contains(&id.as_str()));
+        if let Some(pid) = mac::frontmost_pid().filter(|&pid| pid != own && !part_of_action(pid)) {
             PREVIOUS_APP.store(pid, Ordering::SeqCst);
         }
         match (anchor, window.outer_size()) {
@@ -254,9 +255,10 @@ fn request_accessibility() {
 #[tauri::command]
 async fn refresh_apple_list(app: AppHandle, window: WebviewWindow, state: State<'_, SharedState>) -> Result<Vec<Login>, AppError> {
     let shared = state.inner().clone();
-    let started = start_action(&window);
+    let (started, from_main) = (now_ms(), window.label() == "main");
     let result = blocking(move || {
         let _busy = BusyGuard::start()?;
+        start_action(started, from_main);
         let _one = shared.passwords_lock.lock().map_err(|e| AppError::Store(e.to_string()))?;
         let logins = shared.passwords.load_logins()?;
         shared.search_list.save_logins(&logins)?;
@@ -264,22 +266,27 @@ async fn refresh_apple_list(app: AppHandle, window: WebviewWindow, state: State<
     })
     .await;
     diag(&format!("refresh: {} after {} ms", if result.is_ok() { "ok" } else { "error" }, now_ms() - started));
-    return_after_action(&app, started);
+    if !matches!(result, Err(AppError::Busy)) {
+        return_after_action(&app, started);
+    }
     result
 }
 
 #[tauri::command]
 async fn add_favorite(app: AppHandle, window: WebviewWindow, state: State<'_, SharedState>, login: Login) -> Result<Vec<Login>, AppError> {
     let shared = state.inner().clone();
-    let started = start_action(&window);
+    let (started, from_main) = (now_ms(), window.label() == "main");
     let result = blocking(move || {
         let _busy = BusyGuard::start()?;
+        start_action(started, from_main);
         let _one = shared.passwords_lock.lock().map_err(|e| AppError::Store(e.to_string()))?;
         shared.favorites.add(&login, &shared.passwords)
     })
     .await;
     diag(&format!("add: {} after {} ms", if result.is_ok() { "ok" } else { "error" }, now_ms() - started));
-    return_after_action(&app, started);
+    if !matches!(result, Err(AppError::Busy)) {
+        return_after_action(&app, started);
+    }
     result
 }
 
@@ -293,10 +300,11 @@ async fn remove_favorite(state: State<'_, SharedState>, login: Login) -> Result<
 #[tauri::command]
 async fn copy_favorite(app: AppHandle, window: WebviewWindow, state: State<'_, SharedState>, login: Login) -> Result<(), AppError> {
     let shared = state.inner().clone();
-    let started = start_action(&window);
+    let (started, from_main) = (now_ms(), window.label() == "main");
     let needs_auth = !FAVORITES_UNLOCKED.load(Ordering::SeqCst);
     let result = blocking(move || {
         let _busy = BusyGuard::start()?;
+        start_action(started, from_main);
         if needs_auth {
             if !mac::authenticate("je lokale favoriete wachtwoorden te ontgrendelen") {
                 return Err(AppError::AuthDenied);
@@ -310,11 +318,12 @@ async fn copy_favorite(app: AppHandle, window: WebviewWindow, state: State<'_, S
     .await;
     match result {
         // From the panel, focus goes back to the app to paste in; the app window stays.
-        Ok(()) if !ACTION_FROM_MAIN.load(Ordering::SeqCst) => {
+        Ok(()) if !from_main => {
             let handle = app.clone();
             let _ = app.run_on_main_thread(move || hide_panel(&handle, true));
         }
         Ok(()) => {}
+        Err(AppError::Busy) => {}
         Err(_) if needs_auth => return_after_action(&app, started),
         Err(_) => {}
     }
