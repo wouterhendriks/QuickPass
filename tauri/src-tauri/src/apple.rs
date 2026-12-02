@@ -383,22 +383,16 @@ impl Passwords {
             return Err(AppError::ListUnavailable);
         }
         let find = || -> Result<Option<El>, AppError> {
-            let mut found = None;
-            for row in self.rows() {
-                if &self.login_of(&row) == login {
-                    if found.is_some() {
-                        return Err(AppError::Ambiguous);
-                    }
-                    found = Some(row);
-                }
-            }
-            Ok(found)
+            let rows = self.rows();
+            let logins: Vec<Login> = rows.iter().map(|row| self.login_of(row)).collect();
+            Ok(unique_row(&logins, login)?.and_then(|index| rows.into_iter().nth(index)))
         };
-        let row = match find()? {
-            Some(row) => row,
-            None => {
+        let row = match find() {
+            Ok(Some(row)) => row,
+            Err(AppError::Ambiguous) => return Err(AppError::Ambiguous),
+            _ => {
                 self.fill_blank_rows();
-                find()?.ok_or(AppError::NotFound)?
+                find().inspect_err(|_| crate::diag("select: rows still blank after filling"))?.ok_or(AppError::NotFound)?
             }
         };
         let list = self.list().ok_or(AppError::Locked)?;
@@ -433,7 +427,10 @@ impl Passwords {
             }
             None
         })();
-        if let Some(list) = self.list() {
+        // Clear the selection in this window, which may not be the first one.
+        let mut outlines = vec![];
+        find_outlines(window, 9, &mut outlines);
+        if let Some(list) = outlines.last() {
             list.set_selected_rows(&[]);
         }
         shown
@@ -463,6 +460,20 @@ impl Source for Passwords {
         }
         result
     }
+}
+
+/// The index of the only row showing this login. A blank row may still hide a second one, so
+/// the list has to be complete before a single match counts.
+fn unique_row(rows: &[Login], login: &Login) -> Result<Option<usize>, AppError> {
+    let mut matches = rows.iter().enumerate().filter(|(_, row)| *row == login).map(|(index, _)| index);
+    let (first, second) = (matches.next(), matches.next());
+    if second.is_some() {
+        return Err(AppError::Ambiguous);
+    }
+    if rows.iter().any(|row| row.title.is_empty()) {
+        return Err(AppError::ListUnavailable);
+    }
+    Ok(first)
 }
 
 fn find_outlines(element: &El, depth: usize, found: &mut Vec<El>) {
@@ -509,6 +520,14 @@ mod tests {
 
     fn login() -> Login {
         Login { title: "Gmail (wouter@webwerf.nl)".into(), username: "wouter@webwerf.nl".into() }
+    }
+
+    #[test]
+    fn a_blank_row_keeps_a_single_match_from_counting() {
+        let blank = Login { title: String::new(), username: String::new() };
+        assert_eq!(unique_row(&[login(), blank], &login()), Err(AppError::ListUnavailable));
+        assert_eq!(unique_row(&[login(), login()], &login()), Err(AppError::Ambiguous));
+        assert_eq!(unique_row(&[Login { title: "x".into(), username: String::new() }, login()], &login()), Ok(Some(1)));
     }
 
     #[test]
