@@ -8,4 +8,4 @@
 - Werk Apple-kopieën alleen stil bij vanuit een al ontgrendelde, verborgen Passwords-app als de login eenduidig is. Open of ontgrendel Passwords daarbij nooit, gebruik geen klembord en vraag niets via de sleutelhanger. Bewaar de lokale kopie als stil verversen niet lukt.
 - Zet bij een nieuwe favoriet pas de ster nadat de lokale kopie is opgeslagen. Maak het bij toevoegen uit 1Password zichtbaar dat de gekozen actie 1Password opent.
 - Toon na het toevoegen van een Apple-favoriet de bevestiging in hetzelfde zoekpaneel met dezelfde zoekterm. Vraag vóór het verwijderen van een favoriet om bevestiging. Bij annuleren blijven de ster en de lokale kopie behouden.
-- De Tauri-proef (Tauri 2, React, Rust) staat in `tauri/`; bouwen, testen en installeren: `tauri/README.md`.
+- De app (Tauri 2, React, Rust) staat in `tauri/`; bouwen, testen en installeren: `tauri/README.md`. De Swift-app is op 2026-12-02 verwijderd en staat nog in de git-historie.

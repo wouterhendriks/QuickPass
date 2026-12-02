@@ -36,7 +36,7 @@ pub enum AppError {
 impl std::fmt::Display for AppError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let text = match self {
-            AppError::NoAccess => "SnelWachtwoord Proef heeft nog geen toegang tot Toegankelijkheid.",
+            AppError::NoAccess => "SnelWachtwoord heeft nog geen toegang tot Toegankelijkheid.",
             AppError::Locked => "Wachtwoorden is vergrendeld.",
             AppError::UnlockFailed => "Wachtwoorden is niet ontgrendeld.",
             AppError::ListUnavailable => "De Apple-lijst kon niet worden gelezen. Open Wachtwoorden, kies All en probeer opnieuw.",

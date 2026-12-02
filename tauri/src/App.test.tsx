@@ -38,7 +38,7 @@ function starFor(title: string) {
 
 beforeEach(() => {
   vi.resetAllMocks();
-  api.snapshot.mockResolvedValue({ favorites: [], logins: [login, other], accessibility: true, shortcut: "⌃⌥⇧Space" });
+  api.snapshot.mockResolvedValue({ favorites: [], logins: [login, other], accessibility: true, shortcut: "⌃⌥Space" });
   api.onPanelOpened.mockResolvedValue(() => {});
   api.onFocus.mockResolvedValue(() => {});
 });
@@ -77,7 +77,7 @@ describe("adding an Apple favorite", () => {
 
 describe("removing a favorite", () => {
   beforeEach(() => {
-    api.snapshot.mockResolvedValue({ favorites: [login], logins: [login, other], accessibility: true, shortcut: "⌃⌥⇧Space" });
+    api.snapshot.mockResolvedValue({ favorites: [login], logins: [login, other], accessibility: true, shortcut: "⌃⌥Space" });
   });
 
   it("asks first, names the favorite and the effect, and keeps everything on cancel", async () => {
@@ -110,7 +110,7 @@ describe("removing a favorite", () => {
 describe("copying", () => {
   it("copies a favorite from the local copy by clicking it", async () => {
     const user = userEvent.setup();
-    api.snapshot.mockResolvedValue({ favorites: [login], logins: [], accessibility: true, shortcut: "⌃⌥⇧Space" });
+    api.snapshot.mockResolvedValue({ favorites: [login], logins: [], accessibility: true, shortcut: "⌃⌥Space" });
     api.copyFavorite.mockResolvedValue(undefined);
     render(<App />);
     await user.click(await screen.findByRole("button", { name: /Kopieer het wachtwoord van Testlogin/ }));
@@ -122,7 +122,7 @@ describe("Accessibility access", () => {
   it("drops the access bar by itself once macOS grants access", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      api.snapshot.mockResolvedValue({ favorites: [], logins: [], accessibility: false, shortcut: "⌃⌥⇧Space" });
+      api.snapshot.mockResolvedValue({ favorites: [], logins: [], accessibility: false, shortcut: "⌃⌥Space" });
       api.accessibility.mockResolvedValue(false);
       render(<App />);
       expect(await screen.findByRole("button", { name: "Geef toegang" })).toBeTruthy();
@@ -139,7 +139,7 @@ describe("Accessibility access", () => {
 describe("app window", () => {
   beforeEach(() => {
     api.snapshot.mockResolvedValue({
-      favorites: [login], logins: [login], accessibility: true, shortcut: "⌃⌥⇧Space", showDockIcon: true,
+      favorites: [login], logins: [login], accessibility: true, shortcut: "⌃⌥Space", showDockIcon: true,
     });
   });
 
@@ -175,7 +175,7 @@ describe("app window", () => {
 describe("copying the username", () => {
   it("copies the username with a right-click on a favorite", async () => {
     const user = userEvent.setup();
-    api.snapshot.mockResolvedValue({ favorites: [login], logins: [], accessibility: true, shortcut: "⌃⌥⇧Space", showDockIcon: true });
+    api.snapshot.mockResolvedValue({ favorites: [login], logins: [], accessibility: true, shortcut: "⌃⌥Space", showDockIcon: true });
     api.copyUsername.mockResolvedValue(undefined);
     render(<App mode="window" />);
     await user.pointer({ keys: "[MouseRight]", target: await screen.findByRole("button", { name: /Kopieer het wachtwoord van Testlogin/ }) });
@@ -191,7 +191,7 @@ describe("searching in the panel", () => {
     const user = userEvent.setup();
     const gmail = { title: "Gmail (wouter@webwerf.nl)", username: "wouter@webwerf.nl" };
     const wehkamp = { title: "Wehkamp", username: "wouterhendriks@live.com" };
-    api.snapshot.mockResolvedValue({ favorites: [], logins: [wehkamp, gmail], accessibility: true, shortcut: "⌃⌥⇧Space", showDockIcon: true });
+    api.snapshot.mockResolvedValue({ favorites: [], logins: [wehkamp, gmail], accessibility: true, shortcut: "⌃⌥Space", showDockIcon: true });
     render(<App />);
     const search = await screen.findByRole("searchbox");
     // Titles render in parts once a search marks them in bold, so read each row's first line.

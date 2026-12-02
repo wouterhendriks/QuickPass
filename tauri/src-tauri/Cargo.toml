@@ -1,11 +1,11 @@
 [package]
-name = "snelwachtwoord-proef"
+name = "snelwachtwoord"
 version = "0.1.0"
-description = "SnelWachtwoord Proef - Tauri proof of the Apple favorite flow"
+description = "SnelWachtwoord: quick access to Apple Passwords favorites from the menu bar"
 edition = "2021"
 
 [lib]
-name = "snelwachtwoord_proef_lib"
+name = "snelwachtwoord_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

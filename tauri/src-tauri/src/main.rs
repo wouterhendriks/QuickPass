@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    snelwachtwoord_proef_lib::run()
+    snelwachtwoord_lib::run()
 }

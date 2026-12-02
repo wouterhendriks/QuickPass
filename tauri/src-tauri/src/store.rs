@@ -5,9 +5,9 @@ use security_framework::passwords::{delete_generic_password, get_generic_passwor
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-/// Its own service name, so the proof never reads or changes the Swift app's copies.
-const SERVICE: &str = "nl.webwerf.snelwachtwoord.proef";
-const ACCOUNT: &str = "favorite-passwords";
+const SERVICE: &str = "nl.webwerf.snelwachtwoord";
+/// Not "favorite-passwords": the former Swift app kept its copies there in another format.
+const ACCOUNT: &str = "favorites";
 const ITEM_NOT_FOUND: i32 = -25300;
 
 /// One file-based login Keychain item scoped to the app's code signature by its creator ACL.

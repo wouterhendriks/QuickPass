@@ -15,8 +15,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
-/// ⌃⌥⇧Space: one key more than the Swift app's ⌃⌥Space, so both apps can run side by side.
-const SHORTCUT_LABEL: &str = "⌃⌥⇧Space";
+const SHORTCUT_LABEL: &str = "⌃⌥Space";
 const CLEAR_CLIPBOARD_AFTER: u64 = 60;
 /// Clicks on these belong to the running action (Touch ID, Passwords' own unlock), not a click away.
 const PART_OF_ACTION: [&str; 3] = [mac::PASSWORDS, "com.apple.LocalAuthentication.UIAgent", "com.apple.SecurityAgent"];
@@ -36,11 +35,11 @@ static ACTION_FROM_MAIN: AtomicBool = AtomicBool::new(false);
 static PANEL_HIDDEN_AT: AtomicU64 = AtomicU64::new(0);
 
 /// Panel decisions only (event names and bundle IDs, never logins), in
-/// ~/Library/Logs/SnelWachtwoord Proef/panel.log, to see why the panel did or didn't come back.
+/// ~/Library/Logs/SnelWachtwoord/panel.log, to see why the panel did or didn't come back.
 pub(crate) fn diag(message: &str) {
     use std::io::Write;
     let Some(home) = std::env::var_os("HOME") else { return };
-    let dir = std::path::Path::new(&home).join("Library/Logs/SnelWachtwoord Proef");
+    let dir = std::path::Path::new(&home).join("Library/Logs/SnelWachtwoord");
     let _ = std::fs::create_dir_all(&dir);
     if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("panel.log")) {
         let _ = writeln!(file, "{} {message}", now_ms());
@@ -405,16 +404,16 @@ pub fn run() {
             });
 
             app.global_shortcut().register(Shortcut::new(
-                Some(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SHIFT),
+                Some(Modifiers::CONTROL | Modifiers::ALT),
                 Code::Space,
             ))?;
 
-            let main = MenuItemBuilder::with_id("main", "Open SnelWachtwoord Proef…").build(app)?;
-            let quit = MenuItemBuilder::with_id("quit", "Stop SnelWachtwoord Proef").build(app)?;
+            let main = MenuItemBuilder::with_id("main", "Open SnelWachtwoord…").build(app)?;
+            let quit = MenuItemBuilder::with_id("quit", "Stop SnelWachtwoord").build(app)?;
             let menu = MenuBuilder::new(app).items(&[&main]).separator().items(&[&quit]).build()?;
             TrayIconBuilder::with_id("tray")
                 .icon_templated(tauri::include_image!("icons/tray.png"))
-                .tooltip("SnelWachtwoord Proef")
+                .tooltip("SnelWachtwoord")
                 // Left click opens the panel below the icon; right click shows the menu.
                 .menu(&menu)
                 .show_menu_on_left_click(false)
@@ -477,7 +476,7 @@ pub fn run() {
             set_show_dock_icon
         ])
         .build(tauri::generate_context!())
-        .expect("error while building SnelWachtwoord Proef")
+        .expect("error while building SnelWachtwoord")
         .run(|app, event| {
             // Clicking the Dock icon with no window open shows the app window.
             if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = event {
