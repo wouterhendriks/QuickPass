@@ -316,6 +316,7 @@ async fn copy_favorite(app: AppHandle, window: WebviewWindow, state: State<'_, S
         Ok(())
     })
     .await;
+    diag(&format!("copy favorite: {} after {} ms", if result.is_ok() { "ok" } else { "error" }, now_ms() - started));
     match result {
         // From the panel, focus goes back to the app to paste in; the app window stays.
         Ok(()) if !from_main => {
@@ -394,7 +395,7 @@ pub fn run() {
 
             mac::observe_lock(|| FAVORITES_UNLOCKED.store(false, Ordering::SeqCst));
             let clicks = app.handle().clone();
-            mac::observe_clicks(move |target| {
+            mac::observe_clicks(panel(app.handle()), move |target| {
                 let part_of_action = target.as_deref().is_some_and(|t| PART_OF_ACTION.contains(&t));
                 let busy = BUSY.load(Ordering::SeqCst);
                 if busy && part_of_action {
@@ -402,8 +403,7 @@ pub fn run() {
                 }
                 LAST_CLICK_AWAY.store(now_ms(), Ordering::SeqCst);
                 diag(&format!("click away: {target:?}, busy {busy}"));
-                // A global monitor only sees clicks in other apps, so this is a click away, also while
-                // an action reads on in the background. System Settings is exempt while granting access.
+                // System Settings is exempt while granting access.
                 if target.as_deref() != Some(SETTINGS) {
                     if let Some(window) = panel(&clicks) {
                         if window.is_visible().unwrap_or(false) {

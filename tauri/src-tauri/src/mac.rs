@@ -7,7 +7,7 @@ use objc2::runtime::{AnyObject, Bool};
 use objc2::{class, msg_send, MainThreadMarker};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationOptions, NSEvent, NSEventMask, NSPasteboard, NSPasteboardContentsOptions,
-    NSPasteboardTypeString, NSRunningApplication, NSWorkspace, NSWorkspaceWillSleepNotification,
+    NSPasteboardTypeString, NSRunningApplication, NSWindow, NSWorkspace, NSWorkspaceWillSleepNotification,
 };
 use objc2_foundation::{
     NSArray, NSBundle, NSDictionary, NSDistributedNotificationCenter, NSError, NSLocale, NSNotification, NSString,
@@ -199,22 +199,38 @@ extern "C" {
     fn CGEventGetLocation(event: *const c_void) -> crate::ax::Pair;
 }
 
-/// Reports the bundle ID of the app under every mouse click in another app. Call once, on the main thread.
-pub fn observe_clicks(clicked: impl Fn(Option<String>) + 'static) {
+/// Reports clicks outside the shortcut panel. Call once, on the main thread.
+pub fn observe_clicks(panel: Option<tauri::WebviewWindow>, clicked: impl Fn(Option<String>) + 'static) {
     let handler = RcBlock::new(move |event: NonNull<NSEvent>| {
-        // A global monitor's event reports this app as its target, so look at what is under the mouse.
-        let cg: *const c_void = unsafe { msg_send![event.as_ref(), CGEvent] };
-        let target = (!cg.is_null())
-            .then(|| unsafe { CGEventGetLocation(cg) })
-            .and_then(|point| crate::ax::pid_at(point.a, point.b))
-            .and_then(bundle_id_of);
-        clicked(target);
+        let native_panel = panel.as_ref().and_then(|window| window.ns_window().ok());
+        let native_panel = native_panel.and_then(|window| unsafe { window.cast::<NSWindow>().as_ref() });
+        report_click(unsafe { event.as_ref() }, native_panel, &clicked);
     });
     let monitor = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(
         NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown,
         &handler,
     );
     std::mem::forget(monitor);
+}
+
+pub(crate) fn report_click(event: &NSEvent, panel: Option<&NSWindow>, clicked: &impl Fn(Option<String>)) {
+    if let (Some(panel), Some(mtm)) = (panel.filter(|window| window.isVisible()), MainThreadMarker::new()) {
+        let point = event.locationInWindow();
+        let point = event.window(mtm).map_or(point, |window| window.convertPointToScreen(point));
+        // A global mouse-down can still land on the panel. AX can miss our own window here.
+        if NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(point, 0, mtm) == panel.windowNumber() {
+            crate::diag("click inside panel seen by global monitor");
+            return;
+        }
+    }
+
+    // The global monitor does not reliably supply a target PID for other apps.
+    let cg: *const c_void = unsafe { msg_send![event, CGEvent] };
+    let target = (!cg.is_null())
+        .then(|| unsafe { CGEventGetLocation(cg) })
+        .and_then(|point| crate::ax::pid_at(point.a, point.b))
+        .and_then(bundle_id_of);
+    clicked(target);
 }
 
 /// One of Passwords' own strings in the language Passwords shows, so matching works in any language.
